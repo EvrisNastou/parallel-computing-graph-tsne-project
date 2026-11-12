@@ -3,7 +3,7 @@
 #
 #   bash env/setup.sh
 #
-# Ubuntu 24.04 (Codespaces, WSL, Lima) on x86_64; on other systems install
+# Fedora 44 on x86_64; on other systems install
 # a C compiler with OpenMP, OpenCilk (https://www.opencilk.org), and matio
 # with HDF5 support yourself.
 # Safe to run more than once. Its output is saved in ~/hw1-setup.log.
@@ -16,18 +16,20 @@ die()  { printf '\033[1;31mERROR: %s\033[0m\n' "$*"; echo "Ask on Zulip and atta
 
 cd "$(dirname "$0")/.." || die "cannot find the repository"
 [ "$(id -u)" -ne 0 ] || die "Do not run this script as root. Run: bash env/setup.sh"
-command -v apt-get >/dev/null || die "Not an Ubuntu/Debian system: see the comments at the top of this script."
+command -v dnf >/dev/null || die "Not a Fedora system: see the comments at the top of this script."
 
 step "Compilers and libraries (gcc, make, matio, HDF5 tools)"
-sudo apt-get update -qq || die "apt-get update failed"
-sudo apt-get install -y -qq build-essential libmatio-dev hdf5-tools unzip curl \
-  || die "apt-get install failed"
+sudo dnf install -y -q gcc gcc-c++ make matio-devel hdf5 unzip curl \
+  || die "dnf install failed"
 
 OPENCILK=3.0.0
 DIR=/opt/opencilk-$OPENCILK
 if [ ! -x "$DIR/bin/clang" ]; then
   step "OpenCilk $OPENCILK"
   [ "$(uname -m)" = x86_64 ] || die "The OpenCilk release here is for x86_64; see https://www.opencilk.org/doc/users-guide/install"
+  
+  # Χρησιμοποιούμε το release του Ubuntu 24.04. Το OpenCilk δεν παρέχει native 
+  # Fedora binary, αλλά τρέχει κανονικά λόγω συμβατότητας glibc.
   T=opencilk-$OPENCILK-x86_64-linux-gnu-ubuntu-24.04.tar.gz
   curl -fL -o /tmp/$T "https://github.com/OpenCilk/opencilk-project/releases/download/opencilk/v3.0/$T" \
     || die "OpenCilk download failed"
