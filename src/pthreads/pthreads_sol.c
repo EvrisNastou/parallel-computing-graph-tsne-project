@@ -179,7 +179,7 @@ void compute_p_cond(int64_t n, const int64_t *row_ptr, const double *val,
     int p = get_num_threads();
     if (p > n) p = (int)n;
 
-    PCondCtx ctx = { n, row_ptr, val, p_cond, beta, u, 0, PTHREAD_MUTEX_INITIALIZER };
+    PCondCtx ctx = { .n = n, .row_ptr = row_ptr, .val = val, .p_cond = p_cond, .beta = beta, .u = u, .next_idx = 0 };
     pthread_mutex_init(&ctx.lock, NULL);
     run_workers_shared(p, p_cond_worker, &ctx);
     pthread_mutex_destroy(&ctx.lock);
@@ -246,7 +246,7 @@ void compute_symmetric_P(int64_t n, const int64_t *row_ptr, const int64_t *col_i
     int p = get_num_threads();
     if (p > n) p = (int)n;
 
-    SymPCtx ctx = { n, row_ptr, col_ind, p_cond, p_final, 0, PTHREAD_MUTEX_INITIALIZER };
+    SymPCtx ctx = { .n = n, .row_ptr = row_ptr, .col_ind = col_ind, .p_cond = p_cond, .p_final = p_final, .next_idx = 0 };
     pthread_mutex_init(&ctx.lock, NULL);
     run_workers_shared(p, sym_p_worker, &ctx);
     pthread_mutex_destroy(&ctx.lock);
@@ -313,7 +313,7 @@ void compute_F_attr(int64_t n, const int64_t *row_ptr, const int64_t *col_ind,
     int p = get_num_threads();
     if (p > n) p = (int)n;
 
-    FAttrCtx ctx = { n, row_ptr, col_ind, p_final, Y, F_attr, 0, PTHREAD_MUTEX_INITIALIZER };
+    FAttrCtx ctx = { .n = n, .row_ptr = row_ptr, .col_ind = col_ind, .p_final = p_final, .Y = Y, .F_attr = F_attr, .next_idx = 0 };
     pthread_mutex_init(&ctx.lock, NULL);
     run_workers_shared(p, f_attr_worker, &ctx);
     pthread_mutex_destroy(&ctx.lock);
@@ -794,8 +794,7 @@ Cell *build_quadtree(int64_t n, const double *Y, int leaf_capacity) {
             .num_splittable = num_splittable,
             .out_tasks = split_out,
             .out_counts = out_counts,
-            .next_slot = 0,
-            .lock = PTHREAD_MUTEX_INITIALIZER
+            .next_slot = 0
         };
         pthread_mutex_init(&sctx.lock, NULL);
         int nw_split = (p < num_splittable) ? p : num_splittable;
@@ -831,7 +830,7 @@ Cell *build_quadtree(int64_t n, const double *Y, int leaf_capacity) {
 
     if (num_tasks > 0) {
         int nw = (p < num_tasks) ? p : num_tasks;
-        BuildCtx ctx = { cur_tasks, num_tasks, Y, buf_a, buf_b, 0, PTHREAD_MUTEX_INITIALIZER };
+        BuildCtx ctx = { .tasks = cur_tasks, .num_tasks = num_tasks, .Y = Y, .buf_a = buf_a, .buf_b = buf_b, .next_task = 0 };
         pthread_mutex_init(&ctx.lock, NULL);
         run_workers_shared(nw, build_tree_worker, &ctx);
         pthread_mutex_destroy(&ctx.lock);
@@ -965,7 +964,7 @@ void compute_centers_of_mass(Cell *cell, const double *Y) {
 
     if (frontier_n > 0) {
         int nw = (p < frontier_n) ? p : frontier_n;
-        ComCtx ctx = { frontier, frontier_n, Y, 0, PTHREAD_MUTEX_INITIALIZER };
+        ComCtx ctx = { .subtrees = frontier, .num_subtrees = frontier_n, .Y = Y, .next_idx = 0 };
         pthread_mutex_init(&ctx.lock, NULL);
         run_workers_shared(nw, com_worker, &ctx);
         pthread_mutex_destroy(&ctx.lock);
@@ -1121,7 +1120,7 @@ static double run_frep_workers(int64_t n, const double *Y, double *F_rep,
     if (p < 1) p = 1;
     if (p > n) p = (int)n;
 
-    FRepShared shared = { n, Y, F_rep, root_cell, theta, 0, PTHREAD_MUTEX_INITIALIZER };
+    FRepShared shared = { .n = n, .Y = Y, .F_rep = F_rep, .root_cell = root_cell, .theta = theta, .next_idx = 0 };
     pthread_mutex_init(&shared.lock, NULL);
     FRepArg *fargs = (FRepArg *)malloc((size_t)p * sizeof(FRepArg));
     void **fptrs = (void **)malloc((size_t)p * sizeof(void *));

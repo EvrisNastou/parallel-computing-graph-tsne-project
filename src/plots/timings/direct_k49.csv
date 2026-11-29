@@ -1,0 +1,5 @@
+impl,dataset,threads,leaf_capacity,bh_build_s,bh_com_s,bh_walk_s,bh_full_s,direct_s,speedup_bh_full,bh_vs_direct_frep_rel_err,bh_vs_direct_z_rel_err
+Sequential,k49_norm_10NN,1,16,0.001362,0.000104,0.156773,0.158239,2.419426,15.29,7.988754e-03,5.160264e-03
+openMP,k49_norm_10NN,16,16,0.002573,0.000036,0.015869,0.018475,0.329740,17.85,7.988754e-03,5.160264e-03
+pthreads,k49_norm_10NN,16,16,0.000844,0.000258,0.017076,0.018235,0.317498,17.41,7.988754e-03,5.160264e-03
+OpenCilk,k49_norm_10NN,16,16,0.000611,0.000031,0.018306,0.018988,0.349300,18.40,7.988754e-03,5.160264e-03

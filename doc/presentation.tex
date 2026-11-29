@@ -128,12 +128,12 @@
   \textbf{Phase} & \textbf{Work $W$} & \textbf{Expected} & \textbf{OMP} & \textbf{Pthr} & \textbf{Cilk} \\
    & & \textbf{(8C/16T)} & \multicolumn{3}{c}{\textbf{$S_{16}$ (\texttt{k49}/\texttt{Amz}/\texttt{DBLP})}} \\
   \midrule
-  $P$ (bisect+sym) & $O(\mathrm{nnz}I+\sum d_j^2)$ & 4--9$\times$ & 9.1/6.5/7.1 & 9.0/6.4/7.7 & 7.9/5.9/7.2 \\
-  Attraction & $O(n+\mathrm{nnz})$ & 3--5$\times$ (BW) & 6.5/4.3/3.5 & 3.6/4.0/4.2 & 4.1/3.2/3.8 \\
+  $P$ (bisect+sym) & $O(\mathrm{nnz}I+\sum d_j^2)$ & 4--9$\times$ & 9.1/6.5/7.1 & 9.0/6.4/7.7 & 7.9/5.9/7.1 \\
+  Attraction & $O(n+\mathrm{nnz})$ & 3--5$\times$ (BW) & 6.5/4.3/3.5 & 3.5/4.0/4.2 & 4.1/3.2/3.8 \\
   Quadtree build & $O(n\log(n/m))$ & 2--4$\times$ & 1.4/2.0/2.4 & 1.4/3.3/\textbf{4.0} & 2.3/2.7/2.9 \\
   BH Walk & $O(n\log n)$ & 8--10$\times$ & 9.5/9.6/8.8 & 8.8/\textbf{10.1}/9.1 & 8.5/9.3/8.6 \\
   \midrule
-  \textbf{Total} & $O(\mathrm{nnz}\bar{d}{+}n\log n)$ & \textbf{8--10$\times$} & \textbf{9.0/9.2/7.9} & \textbf{8.6/9.8/8.5} & \textbf{7.9/9.0/7.9} \\
+  \textbf{Total} & $O(\mathrm{nnz}\bar{d}{+}n\log n)$ & \textbf{8--10$\times$} & \textbf{9.0/9.2/7.9} & \textbf{8.6/9.7/8.5} & \textbf{7.9/8.9/7.9} \\
   \bottomrule
   \end{tabular}}
 \end{column}
@@ -143,7 +143,7 @@
     \begin{itemize}\scriptsize\setlength{\itemsep}{1.5pt}
       \item \textbf{BH Walk} hits \textbf{10.1$\times$} on 8C/16T: SMT hides tree pointer-chasing stalls.
       \item \textbf{Attraction} caps at \textbf{3.2--4.3$\times$} (DRAM bandwidth bound).
-      \item \textbf{BH vs.\ Direct $O(n^2)$} on \texttt{k49}: \textbf{15.9$\times$} (Seq) and \textbf{17.4--18.8$\times$} (16T); Direct wins only for \textbf{$n < 584\text{--}968$}.
+      \item \textbf{BH vs.\ Direct $O(n^2)$} on \texttt{k49}: \textbf{15.3$\times$} (Seq) and \textbf{17.4--18.4$\times$} (16T); Direct wins only for \textbf{$n < 584\text{--}968$}.
       \item \textbf{Oversubscription} (24--32T) hurts OpenCilk (+11\% to +49\%).
     \end{itemize}
   }

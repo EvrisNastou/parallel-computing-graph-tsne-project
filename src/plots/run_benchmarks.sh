@@ -25,6 +25,8 @@ THREADS="${THREADS:-2 4 8 12 16 24 32}"
 RUNS="${RUNS:-3}"
 RUN_CROSSOVER="${RUN_CROSSOVER:-1}"
 CROSSOVER_THREADS="${CROSSOVER_THREADS:-8}"
+RUN_DIRECT_K49="${RUN_DIRECT_K49:-1}"
+DIRECT_THREADS="${DIRECT_THREADS:-16}"
 
 # Discover all base datasets in data/ (exclude *-Y0.mat and *-ref.mat)
 DATASETS=()
@@ -360,6 +362,50 @@ if [ "$RUN_CROSSOVER" = "1" ]; then
                    $1, $2, $3, $4, $5, $6, $7
         }
     ' "$CROSSOVER_CSV"
+    echo ""
+fi
+
+# ==================== Direct O(n^2) vs Barnes-Hut on full k49_norm_10NN ====================
+if [ "$RUN_DIRECT_K49" = "1" ] && [ -f "$DATA_DIR/k49_norm_10NN.mat" ]; then
+    DIRECT_CSV="$OUT_DIR/direct_k49.csv"
+    echo "impl,dataset,threads,leaf_capacity,bh_build_s,bh_com_s,bh_walk_s,bh_full_s,direct_s,speedup_bh_full,bh_vs_direct_frep_rel_err,bh_vs_direct_z_rel_err" > "$DIRECT_CSV"
+
+    echo "================================================================================"
+    echo "Direct O(n^2) vs Barnes-Hut on full k49_norm_10NN (threads = $DIRECT_THREADS)"
+    echo "================================================================================"
+
+    for impl in "${IMPL_LIST[@]}"; do
+        if [ "$impl" = "pthreads_old" ]; then continue; fi
+        dt="$DIRECT_THREADS"
+        if [ "$impl" = "Sequential" ]; then dt="1"; fi
+
+        d_builds=(); d_coms=(); d_walks=(); d_bhfull=(); d_dirs=()
+        frep_err=""; z_err=""
+        for ((r = 1; r <= RUNS; r++)); do
+            case "$impl" in
+                OpenCilk)   dout="$(CILK_NWORKERS="$dt" "$PROJECT_ROOT/src/OpenCilk/tsne_cilk" "$DATA_DIR/k49_norm_10NN" --direct 2>&1)" ;;
+                openMP)     dout="$(OMP_NUM_THREADS="$dt" "$PROJECT_ROOT/src/openMP/tsne_omp" "$DATA_DIR/k49_norm_10NN" --direct 2>&1)" ;;
+                pthreads)   dout="$("$PROJECT_ROOT/src/pthreads/tsne_pthreads" "$DATA_DIR/k49_norm_10NN" -t "$dt" --direct 2>&1)" ;;
+                Sequential) dout="$("$PROJECT_ROOT/src/Sequential/tsne_seq" "$DATA_DIR/k49_norm_10NN" --direct 2>&1)" ;;
+            esac
+            b="$(extract_field "$dout" "Quadtree build")"
+            c="$(extract_field "$dout" "Centers of mass")"
+            w="$(extract_field "$dout" "Barnes-Hut walk")"
+            dir="$(extract_field "$dout" "Direct time")"
+            bhf="$(awk -v b="$b" -v c="$c" -v w="$w" 'BEGIN { printf "%.6f", b + c + w }')"
+            frep_err="$(extract_field "$dout" "BH vs Direct Frep")"
+            z_err="$(extract_field "$dout" "BH vs Direct Z")"
+            d_builds+=("$b"); d_coms+=("$c"); d_walks+=("$w"); d_bhfull+=("$bhf"); d_dirs+=("$dir")
+        done
+        mb="$(median_of "${d_builds[@]}")"
+        mc="$(median_of "${d_coms[@]}")"
+        mw="$(median_of "${d_walks[@]}")"
+        mbf="$(median_of "${d_bhfull[@]}")"
+        md="$(median_of "${d_dirs[@]}")"
+        msp="$(awk -v d="$md" -v b="$mbf" 'BEGIN { if (b > 0) printf "%.2f", d / b; else print "0.00" }')"
+        echo "$impl,k49_norm_10NN,$dt,16,$mb,$mc,$mw,$mbf,$md,$msp,$frep_err,$z_err" >> "$DIRECT_CSV"
+        printf "  %-10s (%2sT) | Direct=%ss | BH_full=%ss | Speedup=%sx\n" "$impl" "$dt" "$md" "$mbf" "$msp"
+    done
     echo ""
 fi
 
