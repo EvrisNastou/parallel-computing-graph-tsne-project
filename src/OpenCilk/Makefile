@@ -1,4 +1,6 @@
-CC      ?= /opt/opencilk-3.0.0/bin/clang
+ifeq ($(origin CC),default)
+CC := $(shell if [ -x /opt/opencilk-3.0.0/bin/clang ]; then echo /opt/opencilk-3.0.0/bin/clang; else echo clang; fi)
+endif
 CFLAGS  = -O3 -Wall -fopencilk -I.. -I../../starter
 MATIO_CFLAGS := $(shell pkg-config --cflags matio 2>/dev/null)
 MATIO_LIBS   := $(shell pkg-config --libs matio 2>/dev/null || echo -lmatio)
