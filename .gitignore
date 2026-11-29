@@ -1,2 +1,8 @@
 starter/readdata
 *.o
+src/Sequential/tsne_seq
+src/openMP/tsne_omp
+src/OpenCilk/tsne_cilk
+src/pthreads/tsne_pthreads
+.vscode/
+.clangd

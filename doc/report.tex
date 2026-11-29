@@ -1,0 +1,338 @@
+\documentclass[9pt,twocolumn]{extarticle}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[top=0.48in,bottom=0.50in,left=0.50in,right=0.50in,columnsep=0.20in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{titlesec}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black,citecolor=blue!60!black]{hyperref}
+
+\definecolor{codebg}{RGB}{246,247,250}
+\definecolor{accent}{RGB}{25,65,125}
+
+\titlespacing*{\section}{0pt}{5.5pt}{2pt}
+\titlespacing*{\subsection}{0pt}{4pt}{1.5pt}
+\titleformat{\section}{\normalfont\fontsize{9.8}{11}\bfseries\color{accent}}{\thesection.}{0.45em}{}
+\titleformat{\subsection}{\normalfont\fontsize{8.9}{10}\bfseries}{\thesubsection}{0.45em}{}
+
+\captionsetup{font=footnotesize,labelfont=bf,skip=2.5pt}
+\setlength{\textfloatsep}{5.5pt plus 1.5pt minus 1.5pt}
+\setlength{\dbltextfloatsep}{6pt plus 1.5pt minus 1.5pt}
+\setlength{\intextsep}{4.5pt plus 1.5pt minus 1.5pt}
+\setlength{\abovecaptionskip}{2pt}
+\setlength{\belowcaptionskip}{2pt}
+\setlength{\parskip}{1.2pt}
+
+\setlist[itemize]{leftmargin=1.1em,itemsep=0.8pt,topsep=1.2pt,parsep=0pt}
+\setlist[enumerate]{leftmargin=1.3em,itemsep=0.8pt,topsep=1.2pt,parsep=0pt}
+
+\lstset{
+  basicstyle=\ttfamily\fontsize{6.8}{7.8}\selectfont,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{black!18},
+  breaklines=true,
+  showstringspaces=false,
+  aboveskip=2.5pt,
+  belowskip=2.5pt,
+  xleftmargin=2pt,
+  xrightmargin=2pt,
+  framexleftmargin=1.5pt,
+  framexrightmargin=1.5pt
+}
+
+\pagestyle{plain}
+
+\begin{document}
+
+\twocolumn[
+\begin{center}
+  {\fontsize{13.5}{15.5}\bfseries\color{accent} Parallel Graph t-SNE Gradient with Barnes--Hut:\\[1pt]
+  Design, Complexity Analysis, and Scaling in OpenMP, OpenCilk, and Pthreads\par}
+  \vspace{2.5pt}
+  {\small \textbf{Evripidis Nastou} \quad $\cdot$ \quad Parallel \& Distributed Computer Systems 2026 (AUTh -- Homework 1)\\
+  Repository (code, raw CSV timings, plotting scripts): \url{https://github.com/EvrisNastou/parallel-computing-graph-tsne-project}\par}
+\end{center}
+\vspace{1.5pt}
+\noindent\rule{\textwidth}{0.5pt}
+\vspace{1.5pt}
+\begin{small}
+\noindent\textbf{Abstract---}We design, implement, and benchmark the core gradient step of Barnes--Hut t-SNE for large sparse graphs across four C implementations: a sequential baseline and three shared-memory parallel backends (\textbf{OpenMP}, \textbf{OpenCilk}, and \textbf{Pthreads}). All four versions share an adaptive pointer-based quadtree and an iterative stack-based Barnes--Hut traversal, agreeing numerically against reference solutions across \texttt{k49\_norm\_10NN}, \texttt{com-Amazon}, and \texttt{coPapersDBLP} ($u=10$, $\theta=0.5$). On an 8-core/16-thread Intel Core i7-10700, our parallel implementations achieve \textbf{7.85$\times$--9.75$\times$} end-to-end speedup (up to \textbf{10.1$\times$} on the Barnes--Hut walk), while Barnes--Hut accelerates repulsion by \textbf{15.9$\times$--18.8$\times$} over direct $O(n^2)$ evaluation on \texttt{k49\_norm\_10NN} (crossover at $n \approx 584\text{--}968$). We present an asymptotic work--span analysis, a predict-then-measure study for \texttt{coPapersDBLP}, a diagnosis of a 16-task Pthreads quadtree bottleneck (resolved for up to \textbf{1.98$\times$} faster tree construction), a 2D $(p, m)$ parameter sweep justifying $m \in \{8,16\}$, and full reproducibility instructions.
+\end{small}
+\vspace{1.5pt}
+\noindent\rule{\textwidth}{0.5pt}
+\vspace{4pt}
+]
+
+\section{Approach, Data Structures \& Parallel Models}
+
+Given an undirected sparse graph $G(V,E)$ with $n$ nodes and symmetric affinity matrix $W$, t-SNE minimizes $\mathrm{KL}(P\,\|\,Q)$ over 2D coordinates $Y\in\mathbb{R}^{2\times n}$~\cite{maaten2014}. Its gradient splits into an attractive sparse force along edges and a dense all-pairs repulsive force:
+\begin{equation}
+\frac{\partial C}{\partial y_i} = 4\!\left(F^{\mathrm{attr}}_i - F^{\mathrm{rep}}_i\right),\quad
+F^{\mathrm{attr}}_i = \sum_{(i,j)\in E}\frac{p_{ij}}{1+d_{ij}^2}(y_i-y_j),
+\end{equation}
+and $F^{\mathrm{rep}}_i = Z^{-1}\sum_{j\neq i}(1+d_{ij}^2)^{-2}(y_i-y_j)$ with $Z=\sum_{k\neq l}(1+d_{kl}^2)^{-1}$, $d_{ij}^2=\|y_i-y_j\|^2$. Computation proceeds in six timed phases: (1)~$P$ via per-node bisection for $\beta_i$ (\texttt{compute\_p\_cond}) and symmetrization $p_{ij}=(p_{j|i}+p_{i|j})/(2n)$ (\texttt{compute\_symmetric\_P}); (2)~Attraction SpMM; (3)~Quadtree build; (4)~Centers of mass (CoM); (5)~Barnes--Hut walk; and (6)~Gradient assembly.
+
+\subsection{Data Structures \& Adaptive Quadtree}
+The input graph is stored in CSC/CSR format (\texttt{colptr}, \texttt{row}, \texttt{val}), which are identical because $W$ is symmetric. For repulsion we implement an \textbf{adaptive pointer-based quadtree} (\texttt{Cell} in \texttt{src/common.h}) storing \texttt{is\_leaf}, \texttt{N\_cell}, center of mass (\texttt{center\_x}, \texttt{center\_y}), cell diagonal $r_{\mathrm{cell}} = \mathrm{side}\cdot\sqrt{2}$, four child pointers, and a leaf index array \texttt{point\_indices}. A cell splits recursively until \texttt{count <= leaf\_capacity} ($m$, default $16$) or \texttt{depth >= 40}. Unlike a fixed-depth grid, the adaptive tree tracks clustered t-SNE islands without crowding dense cells.
+
+In \texttt{compute\_repulsion\_for\_node} (\texttt{src/common.c}), all four backends share an \textbf{iterative explicit stack} (\texttt{const Cell *stack[256]}) instead of recursion to eliminate call overhead. A cell is approximated as a single point mass whenever $d>0$ and $r_{\mathrm{cell}}/d < \theta$ ($\theta=0.5$); leaves iterate directly over their points while skipping $i=j$.
+
+\subsection{Parallelization Across Three Shared-Memory Models}
+All datasets exhibit severe degree skew (e.g., \texttt{coPapersDBLP}: degree min $1$, median $34$, max $3{,}299$) and spatially non-uniform tree walks, making static loop partitioning vulnerable to stragglers.
+\begin{itemize}
+  \item \textbf{OpenMP} (\texttt{openMp\_sol.c}): Uses \texttt{\#pragma omp parallel for schedule(dynamic, 64)} for $p_{\mathrm{cond}}$, $\mathrm{sym\_P}$, $F^{\mathrm{attr}}$, and $F^{\mathrm{rep}}$ (with \texttt{reduction(+:Z\_total)}). Bounding-box scan uses \texttt{min/max} reductions. Quadtree build and CoM use \texttt{\#pragma omp task} inside a \texttt{single} region with a granularity cutoff \texttt{count > 4096} to suppress tiny-task overhead.
+  \item \textbf{OpenCilk} (\texttt{cilk\_sol.c}): Replaces node loops with \texttt{cilk\_for}, leveraging Cilk's randomized work-stealing scheduler for automatic load balancing. Bounding-box and $Z$-reduction (\texttt{reduce\_sum\_cilk}, base 4096) use divide-and-conquer \texttt{cilk\_spawn}/\texttt{cilk\_sync} over \texttt{Z\_arr[n]} to avoid locks. Quadtree build and CoM spawn children via \texttt{cilk\_spawn} above \texttt{count > 4096}.
+  \item \textbf{Pthreads} (\texttt{pthreads\_sol.c}): Implements dynamic work distribution via a mutex-protected shared counter pulling chunks of \texttt{CHUNK\_SIZE=64} nodes for $P$, $F^{\mathrm{attr}}$, and $F^{\mathrm{rep}}$, with per-thread \texttt{local\_Z} summed once after join. For quadtree build, Level-0 partitioning is parallelized (count $\to$ prefix-sum $\to$ scatter) using dual pre-allocated ping-pong buffers (\texttt{buf\_a}/\texttt{buf\_b}), followed by up to 4 parallel split rounds (\texttt{par\_split\_worker}) until $\ge 2p$ subtree tasks exist, then dynamic subtree building. CoM similarly expands a top-level frontier to $\ge 2p$ subtrees, processes them in parallel, and aggregates parents bottom-up.
+\end{itemize}
+
+\subsection{Test Machine \& Compiler Configuration}
+All benchmarks ran on an \textbf{Intel Core i7-10700 @ 2.90\,GHz} (8 physical cores, 16 hardware SMT threads, 4.8\,GHz single-core max turbo; 256\,KiB L1d, 2\,MiB L2, 16\,MiB shared L3), \textbf{62\,GiB RAM}, Linux x86\_64. Compilers: \textbf{GCC 16.2.1} (\texttt{-O3 -Wall} with \texttt{-fopenmp} / \texttt{-pthread}) for Sequential, OpenMP, and Pthreads; \textbf{OpenCilk 3.0.0 / Clang 19.1.7} (\texttt{-O3 -Wall -fopencilk}) for OpenCilk; linked with \texttt{libmatio} and \texttt{-lm}. Each scaling point reports the median of 3 runs (file I/O excluded).
+
+\section{Complexity Analysis: Theory vs. Measurements}
+
+Table~\ref{tab:complexity} summarizes per-phase serial work $W$, parallel span $D$ across the three backends, expected speedup bounds on our 8-core/16-thread CPU, and actual measured speedups at $p=16$.
+
+\begin{table*}[t]
+\centering
+\caption{Per-phase asymptotic work $W$, parallel span $D$ across the three parallel backends, theoretical speedup expectation on an 8C/16T CPU, and measured speedups ($T_{\mathrm{seq}}/T_{16}$) on \texttt{k49} ($n{=}38.5\text{k}, \mathrm{nnz}{=}618\text{k}$), \texttt{Amz} ($n{=}335\text{k}, \mathrm{nnz}{=}1.85\text{M}$), and \texttt{DBLP} ($n{=}540\text{k}, \mathrm{nnz}{=}30.5\text{M}$).}
+\label{tab:complexity}
+\resizebox{\textwidth}{!}{%
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}l l l l c ccc@{}}
+\toprule
+\textbf{Phase} & \textbf{Serial Work $W$} & \textbf{Span $D$ (OMP/Cilk)} & \textbf{Span $D$ (Pthreads)} & \textbf{Expected $S_{16}$} & \textbf{OMP $S_{16}$} & \textbf{Pthr $S_{16}$} & \textbf{Cilk $S_{16}$} \\
+ & & & & \textbf{(8C/16T bound)} & \textbf{(k49/Amz/DBLP)} & \textbf{(k49/Amz/DBLP)} & \textbf{(k49/Amz/DBLP)} \\
+\midrule
+$P$ ($p_{\mathrm{cond}}{+}\mathrm{sym}$) & $O(\mathrm{nnz}\cdot I_{\mathrm{bis}}{+}\sum d_j^2)$ & $O(d_{\max}I_{\mathrm{bis}}{+}d_{\max}^2)$ & Same (+mutex chunk) & 6--9$\times$ (wt) / 4--7$\times$ (unwt) & 9.1 / 6.5 / 7.1 & 9.0 / 6.4 / 7.7 & 7.9 / 5.9 / 7.2 \\
+Attraction & $O(n + \mathrm{nnz})$ & $O(d_{\max})$ & $O(d_{\max})$ & 3--5$\times$ (DRAM BW) & 6.5 / 4.3 / 3.5 & 3.6 / 4.0 / 4.2 & 4.1 / 3.2 / 3.8 \\
+Quadtree build & $O(n\log(n/m))$ & $O(n)$ (serial root) & $O(n/p + \log p)$ & 2--4$\times$ (Amdahl+malloc) & 1.4 / 2.0 / 2.4 & 1.4 / 3.3 / \textbf{4.0} & 2.3 / 2.7 / 2.9 \\
+Centers of mass & $O(n)$ & $O(\log n + m)$ & $O(\log n + m)$ & 1--4$\times$ (tiny $T$, LLC) & 3.2 / 0.7 / 2.1 & 0.4 / 3.0 / 3.2 & 3.9 / 4.8 / 2.6 \\
+BH Walk ($F^{\mathrm{rep}}$) & $O(n\log n)$ & $O(\log n)$ & $O(\log n)$ & 8--10$\times$ (compute+SMT) & 9.5 / 9.6 / 8.8 & 8.8 / \textbf{10.1} / 9.1 & 8.5 / 9.3 / 8.6 \\
+\midrule
+\textbf{Total Gradient} & $O(\mathrm{nnz}\bar{d} + n\log n)$ & Walk / $P$ dominated & Walk / $P$ dominated & \textbf{8--10$\times$} & \textbf{9.0 / 9.2 / 7.9} & \textbf{8.6 / 9.8 / 8.5} & \textbf{7.9 / 9.0 / 7.9} \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{../src/plots/figures/speedup_vs_sequential.png}
+  \caption{End-to-end parallel speedup ($T_{\mathrm{seq}}/T_p$) versus thread count across all three datasets ($m=16$, median of 3 runs). All backends scale nearly linearly up to 8 physical cores and gain an additional 15--28\% from SMT at 16 threads, peaking at \textbf{9.75$\times$} (\texttt{com-Amazon}, Pthreads 16T).}
+  \label{fig:speedup}
+\end{figure*}
+
+Under Brent's theorem, $T_p = O(W/p + D)$. On 8 physical cores (16 SMT threads), compute-bound phases with $W/D \gg p$ should reach $\approx 8\times$ at $p=8$ and $9\text{--}10\times$ at $p=16$ when SMT hides latency. Comparing theory to Table~\ref{tab:complexity} and Fig.~\ref{fig:speedup} reveals four distinct scaling regimes:
+\begin{itemize}
+  \item \textbf{Barnes--Hut Walk (8.5$\times$--10.1$\times$):} Accounts for 59--91\% of parallel runtime on large graphs (Fig.~\ref{fig:phases}). Each point's stack walk is independent and arithmetic-heavy (\texttt{sqrt}, divisions), while tree pointer-chasing stalls are hidden by Hyper-Threading, letting 16T exceed 8$\times$ (up to \textbf{10.11$\times$} on \texttt{com-Amazon}).
+  \item \textbf{Probability Matrix $P$ (5.9$\times$--9.1$\times$):} On weighted \texttt{k49\_norm\_10NN}, bisection runs up to 100 iterations of \texttt{pow}/\texttt{log}, making $P$ compute-bound (9.0--9.1$\times$). On unweighted \texttt{com-Amazon}, bisection is skipped and \texttt{sym\_P} performs random neighbor lookups, hitting memory-latency limits (5.9--6.5$\times$).
+  \item \textbf{Attraction SpMM (3.2$\times$--4.3$\times$ on large graphs):} Classic Roofline memory-bandwidth bound: each edge performs only $\sim 8$ FLOPs per 24--32 bytes loaded (\texttt{col\_ind}, \texttt{p\_final}, irregular \texttt{Y[2*j]}). Dynamic chunking (\texttt{64}) neutralizes \texttt{coPapersDBLP}'s max degree $3{,}299$, leaving DRAM bandwidth as the hard ceiling ($\approx 4\times$).
+  \item \textbf{Quadtree Build \& CoM (1.4$\times$--4.0$\times$):} OpenMP and OpenCilk partition the root sequentially before spawning tasks ($D=O(n)$ at level 0), capping \texttt{coPapersDBLP} build speedup at 2.36--2.90$\times$ at 16T. Because our refactored Pthreads parallelizes Level-0 partitioning with ping-pong buffers (reducing \texttt{malloc} contention), it reaches \textbf{3.99$\times$} at 16T. On tiny \texttt{k49} (CoM $= 0.12\,\text{ms}$), Pthreads spawn latency ($\sim 0.25\,\text{ms}$) outweighs the work ($0.4\times$), whereas OpenMP/OpenCilk reuse persistent pools (3.2--3.9$\times$).
+\end{itemize}
+
+Oversubscribing beyond 16 hardware threads ($p=24,32$, Fig.~\ref{fig:speedup}) penalizes OpenCilk significantly (+11.4\% on \texttt{coPapersDBLP}, +15.5\% on \texttt{com-Amazon}, +48.5\% on \texttt{k49}) due to work-stealing contention across preempted workers, whereas OpenMP remains flat (+0--2.2\%) and Pthreads incurs minor overhead (+1.5--4.0\%).
+
+\section{Predict, Then Measure (\texttt{coPapersDBLP})}
+
+Before benchmarking \texttt{coPapersDBLP} ($n=540{,}486$, $\mathrm{nnz}=30.49\text{M}$), we predicted each phase's sequential and 16T Pthreads runtime from \texttt{com-Amazon} ($n=334{,}863$, $\mathrm{nnz}=1.85\text{M}$, unweighted) using asymptotic scaling ratios: $n$ ratio $=1.614$, $n\log_2 n$ ratio $=1.675$, and $\mathrm{nnz}$ ratio $=16.466$ (average degree $\bar{d}$ rises $10.20\times$, from $5.53$ to $56.41$). Table~\ref{tab:predict} compares predictions against actual measurements.
+
+\begin{table}[t]
+\centering
+\caption{Predicting \texttt{coPapersDBLP} from \texttt{com-Amazon} (Sequential and 16T Pthreads) using asymptotic scaling models.}
+\label{tab:predict}
+\resizebox{\columnwidth}{!}{%
+\scriptsize
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{@{}l l rrr rrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{\textbf{Sequential (s)}} & \multicolumn{3}{c}{\textbf{Pthreads 16T (s)}} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+\textbf{Phase} & \textbf{Model} & \textbf{Pred.} & \textbf{Actual} & \textbf{Diff} & \textbf{Pred.} & \textbf{Actual} & \textbf{Diff} \\
+\midrule
+$P$ (total) & $O(\mathrm{nnz})$ & 1.477 & 1.512 & +2.4\% & 0.231 & 0.196 & $-$15\% \\
+$P$ (lin.\ srch) & $O(\mathrm{nnz}\cdot\bar{d})$ & 13.67 & 1.512 & $-$89\% & -- & -- & -- \\
+Attraction & $O(\mathrm{nnz})$ & 0.140 & 0.072 & $-$48\% & 0.035 & 0.017 & $-$50\% \\
+QT Build & $O(n\log n)$ & 0.030 & 0.037 & +25\% & 0.0092 & 0.0093 & +2.0\% \\
+CoM & $O(n)$ & 0.0025 & 0.0047 & +89\% & 0.0008 & 0.0015 & +75\% \\
+BH Walk & $O(n\log n)$ & 3.851 & 3.016 & $-$22\% & 0.381 & 0.330 & $-$13\% \\
+Gradient & $O(n)$ & 0.0026 & 0.0027 & +4.1\% & 0.0010 & 0.0010 & +0.7\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\noindent\textbf{Why Reality Diverged from Pure Asymptotics:}
+\begin{enumerate}
+  \item \textbf{Weighted vs.\ Unweighted $P$:} Extrapolating from weighted \texttt{k49} ($P=0.237\,\text{s}$ at $\mathrm{nnz}=618\text{k}$) would predict $>11.7\,\text{s}$ because \texttt{k49} runs bisection (\texttt{pow}/\texttt{log}), whereas unweighted graphs skip bisection. From unweighted \texttt{com-Amazon}, a naive $O(\mathrm{nnz}\cdot\bar{d})$ linear-search model predicts $13.67\,\text{s}$ ($9\times$ too high!), whereas pure $O(\mathrm{nnz})$ lands within \textbf{+2.4\%} ($1.477$ vs.\ $1.512\,\text{s}$). On \texttt{com-Amazon} ($\bar{d}=5.5$), each reverse-edge lookup is dominated by one random LLC miss to \texttt{col\_ind[row\_ptr[j]]}; on \texttt{coPapersDBLP}, once that cache line arrives, sequentially scanning $\sim 28$ contiguous \texttt{int64\_t} entries is hardware-prefetched at near-zero marginal cost.
+  \item \textbf{Attraction ($-$48\% faster):} With $10.2\times$ higher average degree, \texttt{coPapersDBLP} amortizes outer-loop per-node overhead (\texttt{row\_ptr}, \texttt{Y[2*i]}, \texttt{F\_attr}) across $10\times$ more edges and streams \texttt{col\_ind}/\texttt{p\_final} sequentially.
+  \item \textbf{Barnes--Hut Walk ($-$22\% faster):} Walk cost depends on $Y_0$'s \emph{spatial geometry}, not just $n\log n$. Tight co-authorship clusters in \texttt{coPapersDBLP} satisfy $r_{\mathrm{cell}}/d<\theta$ higher in the tree than \texttt{com-Amazon}'s sprawling layout.
+  \item \textbf{Quadtree Build (+25\%) \& CoM (+89\%):} Tighter clusters deepen adaptive branches and increase \texttt{Cell} allocations, while the 540k-node working set spills past our 16\,MiB L3 cache, increasing pointer-chasing misses in CoM.
+\end{enumerate}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.90\textwidth]{../src/plots/figures/phase_breakdown.png}
+  \caption{Phase breakdown at optimal thread counts: absolute execution time across all three parallel models (left) and percentage share for OpenMP (right). \texttt{com-Amazon} is 90.8\% Barnes--Hut walk, weighted \texttt{k49\_norm\_10NN} is 59.0\% bisection ($P$), and dense \texttt{coPapersDBLP} splits 58.6\% walk / 35.8\% $P$.}
+  \label{fig:phases}
+\end{figure*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.94\textwidth]{../src/plots/figures/compare_quadtree_pthreads.png}
+  \caption{Diagnosing and fixing the Pthreads quadtree bottleneck: \texttt{pthreads\_old} (red dashed, serial Level-0/1 split + 16-task cap) vs.\ refactored \texttt{pthreads} (green solid, parallel Level-0 count/scatter + ping-pong buffers + scalable multi-round splits up to $2p$ tasks). Build time drops by up to \textbf{1.98$\times$} on \texttt{coPapersDBLP} (24T), \textbf{1.79$\times$} on \texttt{com-Amazon} (16T), and \textbf{1.78$\times$} on \texttt{k49\_norm\_10NN} (32T).}
+  \label{fig:pthreads_fix}
+\end{figure*}
+
+\section{Bottleneck Fix \& Engineering Challenges}
+
+\subsection{Slow-Code Diagnosis: The Pthreads 16-Task Cap}
+\textbf{How we noticed it:} In per-phase profiling of our initial Pthreads implementation (\texttt{src/pthreads\_old/}), \texttt{build\_quadtree()} stopped scaling past 8 threads and slowed down at 16--32 threads (14.3\,ms $\to$ 19.3\,ms on \texttt{coPapersDBLP}, 8.0\,ms $\to$ 9.8\,ms on \texttt{com-Amazon}; red dashed curves in Fig.~\ref{fig:pthreads_fix}), trailing OpenMP and OpenCilk.
+
+\noindent\textbf{Root cause:} Inspecting \texttt{pthreads\_old/pthreads\_sol.c} exposed three compounding flaws: (i)~Level-0 and Level-1 \texttt{partition\_quadrants()} ran \emph{serially} on one thread over all $n$ points with repeated \texttt{malloc}/\texttt{free}; (ii)~subtree work used a fixed array \texttt{BuildTask tasks[16]} (and \texttt{Cell *subtrees[16]} in CoM), starving threads whenever $p>16$ or when clustered points fell into 1--2 dense quadrants; and (iii)~bounding-box scans spawned all $p$ threads even for tiny $n$.
+
+\noindent\textbf{Fix \& measured impact:} In \texttt{src/pthreads/pthreads\_sol.c}, we: (1)~pre-allocated dual ping-pong index buffers (\texttt{buf\_a}, \texttt{buf\_b}) to eliminate top-level \texttt{malloc} churn; (2)~parallelized Level-0 partitioning across \texttt{p\_scan} threads (capped by \texttt{QT\_MIN\_PER\_THREAD=8192}) via \texttt{root\_count\_worker}, prefix sums, and \texttt{root\_scatter\_worker}; (3)~replaced the 16-task cap with up to \texttt{QT\_MAX\_SPLIT\_ROUNDS=4} parallel split rounds (\texttt{par\_split\_worker}) until $\ge 2p$ subtree tasks exist; and (4)~applied scalable frontier expansion to \texttt{compute\_centers\_of\_mass()}. As Fig.~\ref{fig:pthreads_fix} shows, quadtree build accelerates by \textbf{1.61$\times$--1.98$\times$} on \texttt{coPapersDBLP} (12--24T), \textbf{1.57$\times$--1.79$\times$} on \texttt{com-Amazon} (8--16T), and \textbf{1.34$\times$--1.78$\times$} on \texttt{k49} (16--32T), while CoM improves up to \textbf{1.39$\times$} (\texttt{coPapersDBLP} 24T), making Pthreads the \emph{fastest} backend overall on both large graphs (0.554\,s and 0.251\,s).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.94\textwidth]{../src/plots/figures/crossover_bh_vs_direct.png}
+  \vspace{1.5pt}
+  \includegraphics[width=0.94\textwidth]{../src/plots/figures_grid/pthreads_heatmap.png}
+  \caption{\textbf{Top:} Barnes--Hut vs.\ Direct $O(n^2)$ repulsion crossover (log--log scale, 8T parallel and 1T sequential); note Pthreads' $\sim 0.28\,\text{ms}$ thread-launch floor at $n \le 256$. \textbf{Bottom:} Pthreads 2D grid sweep of total time vs.\ $(p, m)$; red boxes mark per-dataset optima ($m=16$ for large graphs, $m=8$ for \texttt{k49}).}
+  \label{fig:crossover}
+\end{figure*}
+
+\subsection{Other Technical Difficulties Overcome}
+\begin{itemize}
+  \item \textbf{Barnes--Hut Geometry \& Edge Cases:} Using cell diagonal $r_{\mathrm{cell}}=\mathrm{side}\sqrt{2}$ (not half-side) was essential to keep $F^{\mathrm{rep}}$ error below $10^{-2}$. We added bounding-box padding ($\mathrm{side}\cdot 1.001+10^{-9}$) so boundary points never escape quadrants, capped depth at \texttt{depth >= 40} with an iterative \texttt{stack[256]} against coincident points, skipped self-interaction (\texttt{i==j}), and normalized $(w_{ij}/\max_k w_{ik})^{\beta_i}$ with a \texttt{p>1e-12} guard against $\log(0)$ during bisection.
+  \item \textbf{Thread-Creation Floor in Pthreads:} Without a persistent thread pool, Pthreads exhibits a flat $\sim 0.28\,\text{ms}$ launch floor for $n\le 256$ (Fig.~\ref{fig:crossover} top). Guards \texttt{QT\_MIN\_PARALLEL\_N=4096} and \texttt{QT\_MIN\_PER\_THREAD=8192} prevented slowdowns on small graphs.
+  \item \textbf{Measurement Hygiene (CPU Throttling):} Running Sequential right after a 3-minute multi-core sweep initially produced thermally/power-throttled timings ($3.94\,\text{s}$ vs.\ $2.45\,\text{s}$ idle on \texttt{com-Amazon}, matching $4.8/2.9\,\text{GHz}$ turbo vs.\ base), spuriously inflating speedups to $15.7\times$ on an 8-core CPU. Re-measuring on an idle CPU restored physically consistent 7.9--9.8$\times$ speedups.
+\end{itemize}
+
+\section{Accuracy \& Direct $O(n^2)$ vs. Barnes--Hut Crossover}
+
+All four implementations agree numerically (to floating-point associativity $\sim 10^{-15}$) and match \texttt{<graph>-ref.mat} well within tolerance (Table~\ref{tab:accuracy}). On \texttt{k49\_norm\_10NN} ($n=38{,}547$), parallel direct $O(n^2)$ repulsion at 16T takes \textbf{0.355--0.365\,s} (\textbf{2.483\,s} sequential), whereas full Barnes--Hut (build + CoM + walk) takes only \textbf{0.019--0.020\,s} (\textbf{0.156\,s} sequential), delivering \textbf{15.93$\times$} (Seq) and \textbf{17.38$\times$--18.81$\times$} (16T) speedup at $7.99\times 10^{-3}$ relative error vs.\ exact direct repulsion.
+
+\begin{table}[t]
+\centering
+\caption{Accuracy vs.\ \texttt{<graph>-ref.mat} (all 4 backends agree) and Direct $O(n^2)$ vs.\ Barnes--Hut comparison on \texttt{k49\_norm\_10NN} ($m=16, \theta=0.5$).}
+\label{tab:accuracy}
+\resizebox{\columnwidth}{!}{%
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}l cccc@{}}
+\toprule
+\textbf{Graph} & \textbf{$\beta$ max abs} & \textbf{$F^{\mathrm{attr}}$ rel max} & \textbf{$F^{\mathrm{rep}}$ rel max} & \textbf{$Z$ rel err} \\
+\midrule
+\texttt{k49\_norm\_10NN} & $1.22\times 10^{-4}$ & $1.29\times 10^{-5}$ & $7.89\times 10^{-3}$ & $5.07\times 10^{-3}$ \\
+\texttt{com-Amazon} & $0.00$ & $1.42\times 10^{-15}$ & $8.29\times 10^{-3}$ & $4.83\times 10^{-3}$ \\
+\texttt{coPapersDBLP} & $0.00$ & $2.51\times 10^{-15}$ & $5.93\times 10^{-3}$ & $3.62\times 10^{-3}$ \\
+\bottomrule
+\end{tabular}}
+
+\vspace{3pt}
+\resizebox{\columnwidth}{!}{%
+\scriptsize
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{@{}l rrr c@{}}
+\toprule
+\textbf{Backend (\texttt{k49})} & \textbf{Direct (s)} & \textbf{BH Full (s)} & \textbf{Speedup} & \textbf{Crossover $n$ (3 ds)} \\
+\midrule
+Sequential (1T) & 2.4828 & 0.1558 & 15.93$\times$ & 664--680 \\
+OpenMP (16T / 8T cx) & 0.3614 & 0.0195 & 18.55$\times$ & 584--648 \\
+Pthreads (16T / 8T cx) & 0.3547 & 0.0204 & 17.38$\times$ & 632--792 \\
+OpenCilk (16T / 8T cx) & 0.3647 & 0.0194 & 18.81$\times$ & 728--968 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Using strided subsampling + binary search (\texttt{-{}-crossover}, Fig.~\ref{fig:crossover} top), direct $O(n^2)$ outperforms Barnes--Hut below \textbf{$n \approx 584\text{--}680$} (OpenMP/Sequential), \textbf{$n \approx 632\text{--}792$} (Pthreads), and \textbf{$n \approx 728\text{--}968$} (OpenCilk), where tree-build and pointer-traversal overhead outweigh direct vectorizable loops.
+
+\section{Optimal Tuning ($p$, $m$) \& Hardware Dependence}
+
+We swept the $7\times 7$ grid $p\in\{2,4,8,12,16,24,32\} \times m\in\{1,4,8,16,32,64,128\}$ across all parallel backends (Fig.~\ref{fig:crossover} bottom; Table~\ref{tab:grid}).
+
+\begin{table}[t]
+\centering
+\caption{Grid-search optimal $(p^*, m^*)$ minimizing total time on Intel Core i7-10700 (8C/16T) and sensitivity to leaf capacity $m$ at $p=16$.}
+\label{tab:grid}
+\resizebox{\columnwidth}{!}{%
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}l l ccc rrr@{}}
+\toprule
+\textbf{Backend} & \textbf{Dataset} & \textbf{$p^*$} & \textbf{$m^*$} & \textbf{Min (s)} & \textbf{$m{=}1$} & \textbf{$m{=}16$} & \textbf{$m{=}128$} \\
+\midrule
+OpenCilk & \texttt{coPapersDBLP} & 16 & 16 & 0.602 & 0.764 & \textbf{0.602} & 0.888 \\
+OpenCilk & \texttt{com-Amazon} & 16 & 32 & 0.308 & 0.446 & 0.311 & 0.504 \\
+OpenCilk & \texttt{k49\_norm\_10NN} & 16 & 8 & 0.049 & 0.061 & \textbf{0.049} & 0.067 \\
+\midrule
+OpenMP & \texttt{coPapersDBLP} & 24 & 16 & 0.559 & 0.729 & \textbf{0.572} & 0.818 \\
+OpenMP & \texttt{com-Amazon} & 24 & 16 & 0.286 & 0.487 & \textbf{0.329} & 0.571 \\
+OpenMP & \texttt{k49\_norm\_10NN} & 24 & 8 & 0.046 & 0.069 & 0.049 & 0.068 \\
+\midrule
+Pthreads & \texttt{coPapersDBLP} & 16 & 16 & 0.592 & 0.759 & \textbf{0.592} & 0.889 \\
+Pthreads & \texttt{com-Amazon} & 32 & 16 & 0.262 & 0.405 & \textbf{0.272} & 0.600 \\
+Pthreads & \texttt{k49\_norm\_10NN} & 16 & 8 & 0.047 & 0.059 & \textbf{0.047} & 0.066 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\noindent\textbf{Optimal Parameters on Our Machine:} Across all backends, \textbf{$m=16$} is the consistent sweet spot for large graphs (and $m=8\text{--}16$ for \texttt{k49}, differing by $<1\,\text{ms}$), justifying our default $m=16$. Setting $m=1$ creates deep trees with heavy \texttt{malloc} and pointer-chasing overhead ($+27\%$ to $+62\%$ slower), whereas $m=128$ degrades into long direct leaf scans ($+40\%$ to $+120\%$ slower). For threads, \textbf{$p=16$} (matching the 16 SMT hardware threads) is optimal for OpenCilk and Pthreads; OpenMP plateaus across $p\in[16,32]$.
+
+\noindent\textbf{Hardware Dependence:} Optimal $(p^*, m^*)$ values are \emph{machine-specific} and change across computers: $p^*$ depends on physical core count, SMT ratio, NUMA layout, and runtime scheduler overhead, while $m^*$ depends on L1/L2/L3 cache hierarchy, SIMD width, and DRAM latency.
+
+\section{Reproducibility: Saved Data vs.\ New Machine}
+
+All raw CSVs (\texttt{src/plots/timings/}, \texttt{src/plots/timings\_grid/}), saved \texttt{.mat} outputs (\texttt{results/}), and optional full t-SNE embeddings (\texttt{main\_optional.c} + \texttt{plot\_embedding.py}) are committed in the repository.
+
+\noindent\textbf{(A) Reproducing All Figures from Our Saved Data (No Re-Run):}
+\begin{lstlisting}[language=bash]
+python3 src/plots/plot_timings.py \
+  --timings-dir src/plots/timings \
+  --out-dir src/plots/figures
+python3 src/plots/plot_grid_timings.py \
+  --timings-dir src/plots/timings_grid \
+  --out-dir src/plots/figures_grid
+\end{lstlisting}
+
+\newpage
+\noindent\textbf{(B) Benchmarking \& Re-Plotting on Another Machine:}
+\begin{lstlisting}[language=bash]
+# 1. Build all backends (set OpenCilk CC if needed)
+for d in Sequential openMP pthreads \
+         pthreads_old OpenCilk; do
+  make -C src/$d clean all
+done
+# 2. Run scaling, crossover, and grid sweeps
+THREADS="2 4 8 16" RUNS=3 \
+  ./src/plots/run_benchmarks.sh
+THREADS="2 4 8 16" LEAFS="1 4 8 16 32 64 128" \
+  ./src/plots/run_grid_benchmarks.sh
+# 3. Generate plots & optimal (p*, m*) for YOUR CPU
+python3 src/plots/plot_timings.py
+python3 src/plots/plot_grid_timings.py
+\end{lstlisting}
+Direct $O(n^2)$ comparison on \texttt{k49\_norm\_10NN} is reproduced with \texttt{-{}-direct}, e.g., \texttt{./src/pthreads/tsne\_pthreads data/k49\_norm\_10NN -t 16 -{}-direct}.
+
+\section{AI Usage Disclosure \& References}
+
+\noindent\textbf{AI Assistance:} AI coding assistants were used to help draft benchmark/plotting scripts, assist with refactoring the multi-round Pthreads quadtree splitter, and format this LaTeX report. All algorithmic logic, complexity derivations, and experimental findings were manually verified; specifically, we caught and resolved (i)~the initial 16-task Pthreads quadtree bottleneck, (ii)~Barnes--Hut diagonal vs.\ half-side and self-interaction edge cases against \texttt{-ref.mat}, and (iii)~a CPU frequency-throttling artifact in an early sequential baseline run that would have overstated speedups.
+
+\begin{thebibliography}{3}
+\setlength{\itemsep}{0.8pt}
+\footnotesize
+\bibitem{maaten2014} L.\ van der Maaten, ``Accelerating t-SNE using tree-based algorithms,'' \emph{JMLR}, 15:3221--3245, 2014.
+\bibitem{barnes1986} J.\ Barnes and P.\ Hut, ``A hierarchical $O(N\log N)$ force-calculation algorithm,'' \emph{Nature}, 324:446--449, 1986.
+\bibitem{wattenberg2016} M.\ Wattenberg, F.\ Vi\'egas, and I.\ Johnson, ``How to use t-SNE effectively,'' \emph{Distill}, 2016. \url{https://distill.pub/2016/misread-tsne/}
+\end{thebibliography}
+
+\end{document}

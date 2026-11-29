@@ -1,0 +1,939 @@
+#include "pthreads_sol.h"
+
+#define CHUNK_SIZE 64
+
+static int g_num_threads = 0;
+
+void init_thread_pool(int num_threads) {
+    (void)num_threads;
+}
+
+void destroy_thread_pool(void) {
+}
+
+void set_num_threads(int p) {
+    if (p > 0) {
+        g_num_threads = p;
+    }
+}
+
+int get_num_threads(void) {
+    if (g_num_threads <= 0) {
+        const char *env = getenv("PTHREADS_NUM_THREADS");
+        if (!env || !*env) {
+            env = getenv("NUM_THREADS");
+        }
+        if (env && *env) {
+            int val = atoi(env);
+            if (val > 0) {
+                g_num_threads = val;
+            }
+        }
+        if (g_num_threads <= 0) {
+            long nproc = sysconf(_SC_NPROCESSORS_ONLN);
+            g_num_threads = (nproc > 0) ? (int)nproc : 1;
+        }
+    }
+    return g_num_threads;
+}
+
+static void run_workers_impl(int num_threads, void *(*fn)(void *), void **args, void *shared_arg) {
+    if (num_threads <= 0) {
+        return;
+    }
+    if (num_threads == 1) {
+        fn(args != NULL ? args[0] : shared_arg);
+        return;
+    }
+
+    pthread_t *threads = (pthread_t *)malloc((size_t)num_threads * sizeof(pthread_t));
+    if (!threads) {
+        fprintf(stderr, "Memory allocation failed for pthread handles\n");
+        exit(1);
+    }
+    for (int t = 0; t < num_threads; t++) {
+        void *arg = (args != NULL) ? args[t] : shared_arg;
+        if (pthread_create(&threads[t], NULL, fn, arg) != 0) {
+            fprintf(stderr, "Error creating pthread %d\n", t);
+            exit(1);
+        }
+    }
+    for (int t = 0; t < num_threads; t++) {
+        pthread_join(threads[t], NULL);
+    }
+    free(threads);
+}
+
+static void run_workers(int num_threads, void *(*fn)(void *), void **args) {
+    run_workers_impl(num_threads, fn, args, NULL);
+}
+
+static void run_workers_shared(int num_threads, void *(*fn)(void *), void *shared_arg) {
+    run_workers_impl(num_threads, fn, NULL, shared_arg);
+}
+
+/* ==================== 1. compute_p_cond ==================== */
+
+typedef struct {
+    int64_t n;
+    const int64_t *row_ptr;
+    const double *val;
+    double *p_cond;
+    double *beta;
+    double u;
+    int64_t next_idx;
+    pthread_mutex_t lock;
+} PCondCtx;
+
+static void *p_cond_worker(void *arg) {
+    PCondCtx *ctx = (PCondCtx *)arg;
+    const int64_t n = ctx->n;
+    const int64_t *row_ptr = ctx->row_ptr;
+    const double *val = ctx->val;
+    double *p_cond = ctx->p_cond;
+    double *beta = ctx->beta;
+    const double u = ctx->u;
+    const double tol = 1e-5;
+    const int max_iter = 100;
+
+    while (1) {
+        pthread_mutex_lock(&ctx->lock);
+        int64_t start_i = ctx->next_idx;
+        ctx->next_idx += CHUNK_SIZE;
+        pthread_mutex_unlock(&ctx->lock);
+        if (start_i >= n) break;
+        int64_t end_i = start_i + CHUNK_SIZE;
+        if (end_i > n) end_i = n;
+
+        for (int64_t i = start_i; i < end_i; i++) {
+            int64_t start = row_ptr[i];
+            int64_t end = row_ptr[i + 1];
+            int64_t d_i = end - start;
+
+            if (d_i == 0) {
+                beta[i] = 0.0;
+                continue;
+            }
+
+            double target_H = log(fmin(u, (double)d_i));
+            int is_uniform = 1;
+            double max_w = -1.0;
+
+            if (val != NULL) {
+                max_w = val[start];
+                for (int64_t k = start; k < end; k++) {
+                    if (val[k] != max_w) is_uniform = 0;
+                    if (val[k] > max_w) max_w = val[k];
+                }
+            }
+
+            if (d_i <= u || is_uniform) {
+                beta[i] = 0.0;
+                double p_uni = 1.0 / (double)d_i;
+                for (int64_t k = start; k < end; k++) {
+                    p_cond[k] = p_uni;
+                }
+                continue;
+            }
+
+            double beta_min = 0.0;
+            double beta_max = DBL_MAX;
+            double beta_cur = 1.0;
+
+            for (int iter = 0; iter < max_iter; iter++) {
+                double sum_p = 0.0;
+                for (int64_t k = start; k < end; k++) {
+                    p_cond[k] = pow(val[k] / max_w, beta_cur);
+                    sum_p += p_cond[k];
+                }
+
+                double H = 0.0;
+                for (int64_t k = start; k < end; k++) {
+                    p_cond[k] /= sum_p;
+                    if (p_cond[k] > 1e-12) {
+                        H -= p_cond[k] * log(p_cond[k]);
+                    }
+                }
+
+                if (fabs(H - target_H) < tol || iter == max_iter - 1) {
+                    break;
+                }
+
+                if (H > target_H) {
+                    beta_min = beta_cur;
+                    if (beta_max == DBL_MAX) {
+                        beta_cur *= 2.0;
+                    } else {
+                        beta_cur = (beta_cur + beta_max) / 2.0;
+                    }
+                } else {
+                    beta_max = beta_cur;
+                    beta_cur = (beta_cur + beta_min) / 2.0;
+                }
+            }
+            beta[i] = beta_cur;
+        }
+    }
+    return NULL;
+}
+
+void compute_p_cond(int64_t n, const int64_t *row_ptr, const double *val,
+                    double *p_cond, double *beta, double u) {
+    if (n <= 0) return;
+    int p = get_num_threads();
+    if (p > n) p = (int)n;
+
+    PCondCtx ctx = { n, row_ptr, val, p_cond, beta, u, 0, PTHREAD_MUTEX_INITIALIZER };
+    pthread_mutex_init(&ctx.lock, NULL);
+    run_workers_shared(p, p_cond_worker, &ctx);
+    pthread_mutex_destroy(&ctx.lock);
+}
+
+/* ==================== 2. compute_symmetric_P ==================== */
+
+typedef struct {
+    int64_t n;
+    const int64_t *row_ptr;
+    const int64_t *col_ind;
+    const double *p_cond;
+    double *p_final;
+    int64_t next_idx;
+    pthread_mutex_t lock;
+} SymPCtx;
+
+static void *sym_p_worker(void *arg) {
+    SymPCtx *ctx = (SymPCtx *)arg;
+    const int64_t n = ctx->n;
+    const int64_t *row_ptr = ctx->row_ptr;
+    const int64_t *col_ind = ctx->col_ind;
+    const double *p_cond = ctx->p_cond;
+    double *p_final = ctx->p_final;
+    const double inv_2n = 1.0 / (2.0 * (double)n);
+
+    while (1) {
+        pthread_mutex_lock(&ctx->lock);
+        int64_t start_i = ctx->next_idx;
+        ctx->next_idx += CHUNK_SIZE;
+        pthread_mutex_unlock(&ctx->lock);
+        if (start_i >= n) break;
+        int64_t end_i = start_i + CHUNK_SIZE;
+        if (end_i > n) end_i = n;
+
+        for (int64_t i = start_i; i < end_i; i++) {
+            for (int64_t k = row_ptr[i]; k < row_ptr[i + 1]; k++) {
+                int64_t j = col_ind[k];
+                int64_t reverse_idx = -1;
+                int64_t start_j = row_ptr[j];
+                int64_t end_j   = row_ptr[j + 1];
+
+                for (int64_t m = start_j; m < end_j; m++) {
+                    if (col_ind[m] == i) {
+                        reverse_idx = m;
+                        break;
+                    }
+                }
+
+                if (reverse_idx != -1) {
+                    p_final[k] = (p_cond[k] + p_cond[reverse_idx]) * inv_2n;
+                } else {
+                    p_final[k] = p_cond[k] * inv_2n;
+                }
+            }
+        }
+    }
+    return NULL;
+}
+
+void compute_symmetric_P(int64_t n, const int64_t *row_ptr, const int64_t *col_ind,
+                         const double *p_cond, double *p_final) {
+    if (n <= 0) return;
+    int p = get_num_threads();
+    if (p > n) p = (int)n;
+
+    SymPCtx ctx = { n, row_ptr, col_ind, p_cond, p_final, 0, PTHREAD_MUTEX_INITIALIZER };
+    pthread_mutex_init(&ctx.lock, NULL);
+    run_workers_shared(p, sym_p_worker, &ctx);
+    pthread_mutex_destroy(&ctx.lock);
+}
+
+/* ==================== 3. compute_F_attr ==================== */
+
+typedef struct {
+    int64_t n;
+    const int64_t *row_ptr;
+    const int64_t *col_ind;
+    const double *p_final;
+    const double *Y;
+    double *F_attr;
+    int64_t next_idx;
+    pthread_mutex_t lock;
+} FAttrCtx;
+
+static void *f_attr_worker(void *arg) {
+    FAttrCtx *ctx = (FAttrCtx *)arg;
+    const int64_t n = ctx->n;
+    const int64_t *row_ptr = ctx->row_ptr;
+    const int64_t *col_ind = ctx->col_ind;
+    const double *p_final = ctx->p_final;
+    const double *Y = ctx->Y;
+    double *F_attr = ctx->F_attr;
+
+    while (1) {
+        pthread_mutex_lock(&ctx->lock);
+        int64_t start_i = ctx->next_idx;
+        ctx->next_idx += CHUNK_SIZE;
+        pthread_mutex_unlock(&ctx->lock);
+        if (start_i >= n) break;
+        int64_t end_i = start_i + CHUNK_SIZE;
+        if (end_i > n) end_i = n;
+
+        for (int64_t i = start_i; i < end_i; i++) {
+            double yi_x = Y[2 * i];
+            double yi_y = Y[2 * i + 1];
+            double force_x = 0.0;
+            double force_y = 0.0;
+
+            for (int64_t k = row_ptr[i]; k < row_ptr[i + 1]; k++) {
+                int64_t j = col_ind[k];
+                double diff_x = yi_x - Y[2 * j];
+                double diff_y = yi_y - Y[2 * j + 1];
+                double d_ij_sq = diff_x * diff_x + diff_y * diff_y;
+                double A_ij = p_final[k] / (1.0 + d_ij_sq);
+
+                force_x += A_ij * diff_x;
+                force_y += A_ij * diff_y;
+            }
+
+            F_attr[2 * i] = force_x;
+            F_attr[2 * i + 1] = force_y;
+        }
+    }
+    return NULL;
+}
+
+void compute_F_attr(int64_t n, const int64_t *row_ptr, const int64_t *col_ind,
+                    const double *p_final, const double *Y, double *F_attr) {
+    if (n <= 0) return;
+    int p = get_num_threads();
+    if (p > n) p = (int)n;
+
+    FAttrCtx ctx = { n, row_ptr, col_ind, p_final, Y, F_attr, 0, PTHREAD_MUTEX_INITIALIZER };
+    pthread_mutex_init(&ctx.lock, NULL);
+    run_workers_shared(p, f_attr_worker, &ctx);
+    pthread_mutex_destroy(&ctx.lock);
+}
+
+/* ==================== 4. Quadtree Build & Centers of Mass ==================== */
+
+typedef struct {
+    int64_t start;
+    int64_t end;
+    const double *Y;
+    int *pts;
+    double min_x, max_x;
+    double min_y, max_y;
+} BBoxArg;
+
+static void *bbox_init_worker(void *arg) {
+    BBoxArg *a = (BBoxArg *)arg;
+    const double *Y = a->Y;
+    int *pts = a->pts;
+    int64_t lo = a->start;
+    int64_t hi = a->end;
+
+    double lx_min = Y[2 * lo], lx_max = Y[2 * lo];
+    double ly_min = Y[2 * lo + 1], ly_max = Y[2 * lo + 1];
+
+    for (int64_t i = lo; i < hi; i++) {
+        pts[i] = (int)i;
+        double x = Y[2 * i];
+        double y = Y[2 * i + 1];
+        if (x < lx_min) lx_min = x;
+        if (x > lx_max) lx_max = x;
+        if (y < ly_min) ly_min = y;
+        if (y > ly_max) ly_max = y;
+    }
+
+    a->min_x = lx_min;
+    a->max_x = lx_max;
+    a->min_y = ly_min;
+    a->max_y = ly_max;
+    return NULL;
+}
+
+static int *partition_quadrants(const int *pts, int count, double x_min, double y_min,
+                                double side, const double *Y,
+                                int counts[4], int offsets[4],
+                                double child_x[4], double child_y[4]) {
+    double half = 0.5 * side;
+    double mid_x = x_min + half;
+    double mid_y = y_min + half;
+
+    for (int q = 0; q < 4; q++) counts[q] = 0;
+    for (int p = 0; p < count; p++) {
+        int idx = pts[p];
+        double x = Y[2 * idx];
+        double y = Y[2 * idx + 1];
+        int q = (x >= mid_x ? 1 : 0) + (y < mid_y ? 2 : 0);
+        counts[q]++;
+    }
+
+    int *q_buf = (int *)malloc((size_t)count * sizeof(int));
+    if (!q_buf) {
+        fprintf(stderr, "Memory allocation failed for quadtree partition buffer\n");
+        exit(1);
+    }
+
+    offsets[0] = 0;
+    offsets[1] = counts[0];
+    offsets[2] = offsets[1] + counts[1];
+    offsets[3] = offsets[2] + counts[2];
+
+    int pos[4] = {offsets[0], offsets[1], offsets[2], offsets[3]};
+    for (int p = 0; p < count; p++) {
+        int idx = pts[p];
+        double x = Y[2 * idx];
+        double y = Y[2 * idx + 1];
+        int q = (x >= mid_x ? 1 : 0) + (y < mid_y ? 2 : 0);
+        q_buf[pos[q]++] = idx;
+    }
+
+    child_x[0] = x_min; child_y[0] = mid_y;
+    child_x[1] = mid_x; child_y[1] = mid_y;
+    child_x[2] = x_min; child_y[2] = y_min;
+    child_x[3] = mid_x; child_y[3] = y_min;
+
+    return q_buf;
+}
+
+static Cell *build_cell_seq(const int *pts, int count, double x_min, double y_min,
+                            double side, const double *Y, int leaf_capacity, int depth) {
+    if (count == 0) {
+        return NULL;
+    }
+
+    Cell *cell = (Cell *)calloc(1, sizeof(Cell));
+    if (!cell) {
+        fprintf(stderr, "Memory allocation failed for quadtree cell\n");
+        exit(1);
+    }
+
+    cell->N_cell = count;
+    cell->r_cell = side * sqrt(2.0);
+
+    if (count <= leaf_capacity || depth >= 40) {
+        cell->is_leaf = 1;
+        cell->num_points_inside = count;
+        cell->point_indices = (int *)malloc((size_t)count * sizeof(int));
+        if (!cell->point_indices) {
+            fprintf(stderr, "Memory allocation failed for leaf point_indices\n");
+            exit(1);
+        }
+        for (int p = 0; p < count; p++) {
+            cell->point_indices[p] = pts[p];
+        }
+        return cell;
+    }
+
+    cell->is_leaf = 0;
+    int counts[4], offsets[4];
+    double child_x[4], child_y[4];
+    int *q_buf = partition_quadrants(pts, count, x_min, y_min, side, Y,
+                                     counts, offsets, child_x, child_y);
+
+    double half = 0.5 * side;
+    for (int q = 0; q < 4; q++) {
+        if (counts[q] > 0) {
+            cell->children[q] = build_cell_seq(q_buf + offsets[q], counts[q],
+                                               child_x[q], child_y[q], half,
+                                               Y, leaf_capacity, depth + 1);
+        }
+    }
+
+    free(q_buf);
+    return cell;
+}
+
+typedef struct {
+    const int *pts;
+    int count;
+    double x_min, y_min, side;
+    int leaf_capacity;
+    int depth;
+    Cell **out_cell;
+} BuildTask;
+
+typedef struct {
+    BuildTask *tasks;
+    int num_tasks;
+    const double *Y;
+    int next_task;
+    pthread_mutex_t lock;
+} BuildCtx;
+
+static void *build_tree_worker(void *arg) {
+    BuildCtx *ctx = (BuildCtx *)arg;
+    while (1) {
+        pthread_mutex_lock(&ctx->lock);
+        int t = ctx->next_task;
+        ctx->next_task += 1;
+        pthread_mutex_unlock(&ctx->lock);
+        if (t >= ctx->num_tasks) break;
+        BuildTask *task = &ctx->tasks[t];
+        *(task->out_cell) = build_cell_seq(task->pts, task->count,
+                                           task->x_min, task->y_min, task->side,
+                                           ctx->Y, task->leaf_capacity, task->depth);
+    }
+    return NULL;
+}
+
+Cell *build_quadtree(int64_t n, const double *Y, int leaf_capacity) {
+    if (n <= 0) {
+        return NULL;
+    }
+
+    int p = get_num_threads();
+    if (p > n) p = (int)n;
+
+    int *pts = (int *)malloc((size_t)n * sizeof(int));
+    if (!pts) {
+        fprintf(stderr, "Memory allocation failed for root point indices\n");
+        exit(1);
+    }
+
+    BBoxArg *bargs = (BBoxArg *)malloc((size_t)p * sizeof(BBoxArg));
+    void **bptrs = (void **)malloc((size_t)p * sizeof(void *));
+    for (int t = 0; t < p; t++) {
+        bargs[t].start = (n * t) / p;
+        bargs[t].end   = (n * (t + 1)) / p;
+        bargs[t].Y     = Y;
+        bargs[t].pts   = pts;
+        bptrs[t] = &bargs[t];
+    }
+    run_workers(p, bbox_init_worker, bptrs);
+
+    double min_x = bargs[0].min_x, max_x = bargs[0].max_x;
+    double min_y = bargs[0].min_y, max_y = bargs[0].max_y;
+    for (int t = 1; t < p; t++) {
+        if (bargs[t].min_x < min_x) min_x = bargs[t].min_x;
+        if (bargs[t].max_x > max_x) max_x = bargs[t].max_x;
+        if (bargs[t].min_y < min_y) min_y = bargs[t].min_y;
+        if (bargs[t].max_y > max_y) max_y = bargs[t].max_y;
+    }
+    free(bargs);
+    free(bptrs);
+
+    double cx = 0.5 * (min_x + max_x);
+    double cy = 0.5 * (min_y + max_y);
+    double side = fmax(max_x - min_x, max_y - min_y) * 1.001 + 1e-9;
+    double x_min = cx - 0.5 * side;
+    double y_min = cy - 0.5 * side;
+
+    if (p == 1 || n <= leaf_capacity || n <= 4096) {
+        Cell *root = build_cell_seq(pts, (int)n, x_min, y_min, side, Y, leaf_capacity, 0);
+        free(pts);
+        return root;
+    }
+
+    Cell *root = (Cell *)calloc(1, sizeof(Cell));
+    if (!root) {
+        fprintf(stderr, "Memory allocation failed for root cell\n");
+        exit(1);
+    }
+    root->N_cell = (int)n;
+    root->r_cell = side * sqrt(2.0);
+    root->is_leaf = 0;
+
+    int counts0[4], offsets0[4];
+    double child_x0[4], child_y0[4];
+    int *q_buf0 = partition_quadrants(pts, (int)n, x_min, y_min, side, Y,
+                                      counts0, offsets0, child_x0, child_y0);
+
+    int *q_buf1[4] = { NULL, NULL, NULL, NULL };
+    BuildTask tasks[16];
+    int num_tasks = 0;
+    double half = 0.5 * side;
+    double quarter = 0.25 * side;
+
+    for (int q = 0; q < 4; q++) {
+        if (counts0[q] == 0) continue;
+
+        if (counts0[q] > leaf_capacity && counts0[q] > 4096) {
+            Cell *lvl1 = (Cell *)calloc(1, sizeof(Cell));
+            if (!lvl1) {
+                fprintf(stderr, "Memory allocation failed for level-1 cell\n");
+                exit(1);
+            }
+            lvl1->N_cell = counts0[q];
+            lvl1->r_cell = half * sqrt(2.0);
+            lvl1->is_leaf = 0;
+            root->children[q] = lvl1;
+
+            int counts1[4], offsets1[4];
+            double child_x1[4], child_y1[4];
+            q_buf1[q] = partition_quadrants(q_buf0 + offsets0[q], counts0[q],
+                                            child_x0[q], child_y0[q], half, Y,
+                                            counts1, offsets1, child_x1, child_y1);
+
+            for (int sq = 0; sq < 4; sq++) {
+                if (counts1[sq] == 0) continue;
+                tasks[num_tasks].pts = q_buf1[q] + offsets1[sq];
+                tasks[num_tasks].count = counts1[sq];
+                tasks[num_tasks].x_min = child_x1[sq];
+                tasks[num_tasks].y_min = child_y1[sq];
+                tasks[num_tasks].side = quarter;
+                tasks[num_tasks].leaf_capacity = leaf_capacity;
+                tasks[num_tasks].depth = 2;
+                tasks[num_tasks].out_cell = &lvl1->children[sq];
+                num_tasks++;
+            }
+        } else {
+            tasks[num_tasks].pts = q_buf0 + offsets0[q];
+            tasks[num_tasks].count = counts0[q];
+            tasks[num_tasks].x_min = child_x0[q];
+            tasks[num_tasks].y_min = child_y0[q];
+            tasks[num_tasks].side = half;
+            tasks[num_tasks].leaf_capacity = leaf_capacity;
+            tasks[num_tasks].depth = 1;
+            tasks[num_tasks].out_cell = &root->children[q];
+            num_tasks++;
+        }
+    }
+
+    if (num_tasks > 0) {
+        int nw = (p < num_tasks) ? p : num_tasks;
+        BuildCtx ctx = { tasks, num_tasks, Y, 0, PTHREAD_MUTEX_INITIALIZER };
+        pthread_mutex_init(&ctx.lock, NULL);
+        run_workers_shared(nw, build_tree_worker, &ctx);
+        pthread_mutex_destroy(&ctx.lock);
+    }
+
+    for (int q = 0; q < 4; q++) {
+        free(q_buf1[q]);
+    }
+    free(q_buf0);
+    free(pts);
+    return root;
+}
+
+static void aggregate_children_com(Cell *cell) {
+    double sum_x = 0.0;
+    double sum_y = 0.0;
+    int total_N = 0;
+    for (int c = 0; c < 4; c++) {
+        Cell *child = cell->children[c];
+        if (child != NULL) {
+            sum_x += (double)child->N_cell * child->center_x;
+            sum_y += (double)child->N_cell * child->center_y;
+            total_N += child->N_cell;
+        }
+    }
+    if (total_N > 0) {
+        cell->center_x = sum_x / (double)total_N;
+        cell->center_y = sum_y / (double)total_N;
+    }
+}
+
+static void compute_centers_of_mass_seq(Cell *cell, const double *Y) {
+    if (cell == NULL) return;
+
+    if (cell->is_leaf) {
+        double sum_x = 0.0;
+        double sum_y = 0.0;
+        for (int p = 0; p < cell->num_points_inside; p++) {
+            int idx = cell->point_indices[p];
+            sum_x += Y[2 * idx];
+            sum_y += Y[2 * idx + 1];
+        }
+        cell->center_x = sum_x / (double)cell->num_points_inside;
+        cell->center_y = sum_y / (double)cell->num_points_inside;
+        return;
+    }
+
+    for (int c = 0; c < 4; c++) {
+        if (cell->children[c] != NULL) {
+            compute_centers_of_mass_seq(cell->children[c], Y);
+        }
+    }
+    aggregate_children_com(cell);
+}
+
+typedef struct {
+    Cell **subtrees;
+    int num_subtrees;
+    const double *Y;
+    int next_idx;
+    pthread_mutex_t lock;
+} ComCtx;
+
+static void *com_worker(void *arg) {
+    ComCtx *ctx = (ComCtx *)arg;
+    while (1) {
+        pthread_mutex_lock(&ctx->lock);
+        int idx = ctx->next_idx;
+        ctx->next_idx += 1;
+        pthread_mutex_unlock(&ctx->lock);
+        if (idx >= ctx->num_subtrees) break;
+        compute_centers_of_mass_seq(ctx->subtrees[idx], ctx->Y);
+    }
+    return NULL;
+}
+
+void compute_centers_of_mass(Cell *cell, const double *Y) {
+    if (cell == NULL) return;
+
+    int p = get_num_threads();
+    if (p <= 1 || cell->is_leaf || cell->N_cell <= 4096) {
+        compute_centers_of_mass_seq(cell, Y);
+        return;
+    }
+
+    Cell *subtrees[16];
+    Cell *lvl1_parents[4] = { NULL, NULL, NULL, NULL };
+    int num_subtrees = 0;
+
+    for (int q = 0; q < 4; q++) {
+        Cell *c = cell->children[q];
+        if (c == NULL) continue;
+
+        if (c->is_leaf || c->N_cell <= 4096) {
+            subtrees[num_subtrees++] = c;
+        } else {
+            lvl1_parents[q] = c;
+            for (int sq = 0; sq < 4; sq++) {
+                if (c->children[sq] != NULL) {
+                    subtrees[num_subtrees++] = c->children[sq];
+                }
+            }
+        }
+    }
+
+    if (num_subtrees > 0) {
+        int nw = (p < num_subtrees) ? p : num_subtrees;
+        ComCtx ctx = { subtrees, num_subtrees, Y, 0, PTHREAD_MUTEX_INITIALIZER };
+        pthread_mutex_init(&ctx.lock, NULL);
+        run_workers_shared(nw, com_worker, &ctx);
+        pthread_mutex_destroy(&ctx.lock);
+    }
+
+    for (int q = 0; q < 4; q++) {
+        if (lvl1_parents[q] != NULL) {
+            aggregate_children_com(lvl1_parents[q]);
+        }
+    }
+    aggregate_children_com(cell);
+}
+
+/* ==================== 5. Barnes-Hut & Direct Repulsion ==================== */
+
+typedef struct {
+    int64_t n;
+    const double *Y;
+    double *F_rep;
+    const Cell *root_cell;
+    double theta;
+    int64_t next_idx;
+    pthread_mutex_t lock;
+} FRepShared;
+
+typedef struct {
+    FRepShared *shared;
+    double local_Z;
+} FRepArg;
+
+static void *f_rep_worker(void *arg) {
+    FRepArg *a = (FRepArg *)arg;
+    FRepShared *s = a->shared;
+    const int64_t n = s->n;
+    const double *Y = s->Y;
+    double *F_rep = s->F_rep;
+    const Cell *root_cell = s->root_cell;
+    const double theta = s->theta;
+    double z_acc = 0.0;
+
+    while (1) {
+        pthread_mutex_lock(&s->lock);
+        int64_t start_i = s->next_idx;
+        s->next_idx += CHUNK_SIZE;
+        pthread_mutex_unlock(&s->lock);
+        if (start_i >= n) break;
+        int64_t end_i = start_i + CHUNK_SIZE;
+        if (end_i > n) end_i = n;
+
+        for (int64_t i = start_i; i < end_i; i++) {
+            double fx = 0.0, fy = 0.0, z_i = 0.0;
+            compute_repulsion_for_node((int)i, Y[2 * i], Y[2 * i + 1], Y,
+                                       &fx, &fy, &z_i, root_cell, theta);
+            F_rep[2 * i] = fx;
+            F_rep[2 * i + 1] = fy;
+            z_acc += z_i;
+        }
+    }
+
+    a->local_Z = z_acc;
+    return NULL;
+}
+
+static void *f_rep_direct_worker(void *arg) {
+    FRepArg *a = (FRepArg *)arg;
+    FRepShared *s = a->shared;
+    const int64_t n = s->n;
+    const double *Y = s->Y;
+    double *F_rep = s->F_rep;
+    double z_acc = 0.0;
+
+    while (1) {
+        pthread_mutex_lock(&s->lock);
+        int64_t start_i = s->next_idx;
+        s->next_idx += CHUNK_SIZE;
+        pthread_mutex_unlock(&s->lock);
+        if (start_i >= n) break;
+        int64_t end_i = start_i + CHUNK_SIZE;
+        if (end_i > n) end_i = n;
+
+        for (int64_t i = start_i; i < end_i; i++) {
+            double yi_x = Y[2 * i];
+            double yi_y = Y[2 * i + 1];
+            double fx = 0.0, fy = 0.0, z_i = 0.0;
+
+            for (int64_t j = 0; j < n; j++) {
+                if (i == j) continue;
+                double dx = yi_x - Y[2 * j];
+                double dy = yi_y - Y[2 * j + 1];
+                double d_sq = dx * dx + dy * dy;
+
+                double mult_Z = 1.0 / (1.0 + d_sq);
+                double mult_F = mult_Z * mult_Z;
+
+                z_i += mult_Z;
+                fx += mult_F * dx;
+                fy += mult_F * dy;
+            }
+
+            F_rep[2 * i] = fx;
+            F_rep[2 * i + 1] = fy;
+            z_acc += z_i;
+        }
+    }
+
+    a->local_Z = z_acc;
+    return NULL;
+}
+
+typedef struct {
+    int64_t start;
+    int64_t end;
+    double *F_rep;
+    double inv_Z;
+} NormArg;
+
+static void *norm_worker(void *arg) {
+    NormArg *a = (NormArg *)arg;
+    double *F_rep = a->F_rep;
+    const double inv_Z = a->inv_Z;
+    for (int64_t i = a->start; i < a->end; i++) {
+        F_rep[i] *= inv_Z;
+    }
+    return NULL;
+}
+
+static void normalize_frep(int64_t n, double *F_rep, double Z_total, int p) {
+    if (Z_total <= 0.0) return;
+    double inv_Z = 1.0 / Z_total;
+    int64_t total = 2 * n;
+
+    NormArg *nargs = (NormArg *)malloc((size_t)p * sizeof(NormArg));
+    void **nptrs = (void **)malloc((size_t)p * sizeof(void *));
+    for (int t = 0; t < p; t++) {
+        nargs[t].start = (total * t) / p;
+        nargs[t].end   = (total * (t + 1)) / p;
+        nargs[t].F_rep = F_rep;
+        nargs[t].inv_Z = inv_Z;
+        nptrs[t] = &nargs[t];
+    }
+    run_workers(p, norm_worker, nptrs);
+    free(nargs);
+    free(nptrs);
+}
+
+static double run_frep_workers(int64_t n, const double *Y, double *F_rep,
+                               const Cell *root_cell, double theta,
+                               void *(*worker_fn)(void *)) {
+    if (n <= 0) return 0.0;
+    int p = get_num_threads();
+    if (p < 1) p = 1;
+    if (p > n) p = (int)n;
+
+    FRepShared shared = { n, Y, F_rep, root_cell, theta, 0, PTHREAD_MUTEX_INITIALIZER };
+    pthread_mutex_init(&shared.lock, NULL);
+    FRepArg *fargs = (FRepArg *)malloc((size_t)p * sizeof(FRepArg));
+    void **fptrs = (void **)malloc((size_t)p * sizeof(void *));
+    for (int t = 0; t < p; t++) {
+        fargs[t].shared = &shared;
+        fargs[t].local_Z = 0.0;
+        fptrs[t] = &fargs[t];
+    }
+    run_workers(p, worker_fn, fptrs);
+    pthread_mutex_destroy(&shared.lock);
+
+    double Z_total = 0.0;
+    for (int t = 0; t < p; t++) {
+        Z_total += fargs[t].local_Z;
+    }
+    free(fargs);
+    free(fptrs);
+
+    normalize_frep(n, F_rep, Z_total, p);
+    return Z_total;
+}
+
+double compute_F_rep(int64_t n, const double *Y, double *F_rep,
+                     const Cell *root_cell, double theta) {
+    return run_frep_workers(n, Y, F_rep, root_cell, theta, f_rep_worker);
+}
+
+double compute_F_rep_direct(int64_t n, const double *Y, double *F_rep) {
+    return run_frep_workers(n, Y, F_rep, NULL, 0.0, f_rep_direct_worker);
+}
+
+/* ==================== 6. compute_gradient ==================== */
+
+typedef struct {
+    int64_t start;
+    int64_t end;
+    const double *F_attr;
+    const double *F_rep;
+    double *grad;
+} GradArg;
+
+static void *grad_worker(void *arg) {
+    GradArg *a = (GradArg *)arg;
+    const double *F_attr = a->F_attr;
+    const double *F_rep = a->F_rep;
+    double *grad = a->grad;
+    for (int64_t i = a->start; i < a->end; i++) {
+        grad[i] = 4.0 * (F_attr[i] - F_rep[i]);
+    }
+    return NULL;
+}
+
+void compute_gradient(int64_t n, const double *F_attr, const double *F_rep, double *grad) {
+    if (n <= 0) return;
+    int64_t total = 2 * n;
+    int p = get_num_threads();
+    if (p > total) p = (int)total;
+
+    GradArg *gargs = (GradArg *)malloc((size_t)p * sizeof(GradArg));
+    void **gptrs = (void **)malloc((size_t)p * sizeof(void *));
+    for (int t = 0; t < p; t++) {
+        gargs[t].start  = (total * t) / p;
+        gargs[t].end    = (total * (t + 1)) / p;
+        gargs[t].F_attr = F_attr;
+        gargs[t].F_rep  = F_rep;
+        gargs[t].grad   = grad;
+        gptrs[t] = &gargs[t];
+    }
+    run_workers(p, grad_worker, gptrs);
+    free(gargs);
+    free(gptrs);
+}
