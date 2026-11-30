@@ -1,4 +1,4 @@
-This is pdfTeX, Version 3.141592653-2.6-1.40.29 (TeX Live 2026) (preloaded format=pdflatex 2026.11.17)  30 NOV 2026 13:39
+This is pdfTeX, Version 3.141592653-2.6-1.40.29 (TeX Live 2026) (preloaded format=pdflatex 2026.11.17)  30 NOV 2026 13:47
 entering extended mode
  restricted \write18 enabled.
  %&-line parsing enabled.
@@ -822,8 +822,32 @@ Package hyperref Warning: Token not allowed in a PDF string (Unicode):
 Underfull \vbox (badness 1199) has occurred while \output is active []
 
  [3 <../src/plots/figures/phase_breakdown.png> <../src/plots/figures/compare_qu
-adtree_pthreads.png>] (/usr/share/texlive/texmf-dist/tex/latex/listings/lstlang
-1.sty
+adtree_pthreads.png>]
+Underfull \hbox (badness 10000) in paragraph at lines 295--296
+\T1/lmr/m/n/9 (+20) All pre-generated fig-ures ([][]\T1/lmtt/m/n/9 src/plots/fi
+gures/[][]\T1/lmr/m/n/9 (+20) ,
+ []
+
+
+Underfull \hbox (badness 1540) in paragraph at lines 295--296
+[][]\T1/lmtt/m/n/9 src/plots/figures_grid/[][]\T1/lmr/m/n/9 (+20) ), raw CSVs (
+[][]\T1/lmtt/m/n/9 src/plots/timings/[][]\T1/lmr/m/n/9 (+20) ,
+ []
+
+
+Underfull \hbox (badness 1824) in paragraph at lines 295--296
+[][]\T1/lmtt/m/n/9 src/plots/timings_grid/[][]\T1/lmr/m/n/9 (+20) ), saved \T1/
+lmtt/m/n/9 .mat \T1/lmr/m/n/9 (+20) out-puts ([][]\T1/lmtt/m/n/9 results/[][]\T
+1/lmr/m/n/9 (+20) ),
+ []
+
+
+Underfull \hbox (badness 3158) in paragraph at lines 295--296
+\T1/lmr/m/n/9 (+20) and op-tional full t-SNE em-bed-dings (\T1/lmtt/m/n/9 main_
+optional.c \T1/lmr/m/n/9 (+20) +
+ []
+
+(/usr/share/texlive/texmf-dist/tex/latex/listings/lstlang1.sty
 File: lstlang1.sty 2025/11/14 1.11b listings language file
 )
 (/usr/share/texlive/texmf-dist/tex/latex/listings/lstlang1.sty
@@ -847,7 +871,7 @@ _norm_10NN -t
 
 Underfull \vbox (badness 10000) has occurred while \output is active []
 
-<../results/pthreads_optional/k49_norm_10NN-embedding.png, id=146, 881.9349pt x
+<../results/pthreads_optional/k49_norm_10NN-embedding.png, id=151, 881.9349pt x
  386.4036pt>
 File: ../results/pthreads_optional/k49_norm_10NN-embedding.png Graphic file (ty
 pe png)
@@ -878,11 +902,11 @@ Package rerunfilecheck Info: File `report.out' has not changed.
 (rerunfilecheck)             Checksum: EB349BDCB2CDBAB5A658E75ACFA71F4D;3699.
  ) 
 Here is how much of TeX's memory you used:
- 17330 strings out of 467363
- 273282 string characters out of 5419000
- 1076450 words of memory out of 6000000
+ 17332 strings out of 467363
+ 273300 string characters out of 5419000
+ 1077679 words of memory out of 6000000
  45898 multiletter control sequences out of 15000+600000
- 721610 words of font info for 219 fonts, out of 8000000 for 9000
+ 721699 words of font info for 220 fonts, out of 8000000 for 9000
  1141 hyphenation exceptions out of 8191
  75i,12n,79p,1246b,1263s stack positions out of 10000i,1000n,20000p,200000b,200000s
 </usr/share/texlive/texmf-dist/fonts/type1/public/lm/lmbx10.pfb></usr/share/t
@@ -910,10 +934,10 @@ texmf-dist/fonts/type1/public/lm/lmtk10.pfb></usr/share/texlive/texmf-dist/font
 s/type1/public/lm/lmtt8.pfb></usr/share/texlive/texmf-dist/fonts/type1/public/l
 m/lmtt9.pfb></usr/share/texlive/texmf-dist/fonts/type1/public/lm/lmtti10.pfb></
 usr/share/texlive/texmf-dist/fonts/type1/public/amsfonts/symbols/msbm10.pfb>
-Output written on report.pdf (4 pages, 3396356 bytes).
+Output written on report.pdf (4 pages, 3396782 bytes).
 PDF statistics:
- 336 PDF objects out of 1000 (max. 8388607)
- 248 compressed objects within 3 object streams
+ 341 PDF objects out of 1000 (max. 8388607)
+ 253 compressed objects within 3 object streams
  54 named destinations out of 1000 (max. 500000)
  53903 words of extra memory for PDF output out of 61914 (max. 10000000)
 
