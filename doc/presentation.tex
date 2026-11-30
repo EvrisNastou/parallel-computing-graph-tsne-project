@@ -64,6 +64,20 @@
 
 \begin{document}
 
+% ==================== TITLE SLIDE ====================
+\begin{frame}[plain]
+\vspace{1.2cm}
+\begin{center}
+  {\LARGE\bfseries\color{navy} Parallel Graph t-SNE Gradient with Barnes--Hut\\[4pt]
+  \large\color{tealaccent} Design, Complexity Analysis, and Scaling in OpenMP, OpenCilk, and Pthreads}\\[14pt]
+  \rule{0.7\textwidth}{0.8pt}\\[14pt]
+  {\large\bfseries Evripidis Nastou}\\[6pt]
+  {\normalsize\color{muted} Parallel \& Distributed Computer Systems 2026}\\
+  {\small\color{muted} Aristotle University of Thessaloniki (AUTh) --- Homework 1}\\[14pt]
+  {\footnotesize\url{https://github.com/EvrisNastou/parallel-computing-graph-tsne-project}}
+\end{center}
+\end{frame}
+
 % ==================== SLIDE 1 ====================
 \begin{frame}{Parallel Graph t-SNE with Barnes--Hut: Architecture \& Models}
 \vspace{-4pt}
@@ -104,7 +118,7 @@
   \bottomrule
   \end{tabular}}\\[5pt]
   \card{okborder!50}{okbg}{%
-    {\scriptsize\textbf{Test Host:} Intel Core i7-10700 (8C/16T, 4.8\,GHz turbo, 16\,MiB L3, 62\,GiB RAM) $\cdot$ GCC 16.2.1 \& OpenCilk 3.0.0 (\texttt{-O3}). All 4 backends agree vs.\ \texttt{-ref.mat} ($F^{\mathrm{rep}}\le 8.3\times 10^{-3}$).}
+    {\scriptsize\textbf{Test Host:} 8 physical cores / 16 threads, 62\,GiB RAM $\cdot$ GCC 16.2.1 \& OpenCilk 3.0.0 (\texttt{-O3}). All 4 backends agree vs.\ \texttt{-ref.mat} ($F^{\mathrm{rep}}\le 8.3\times 10^{-3}$).}
   }
 \end{column}
 \end{columns}
@@ -237,7 +251,7 @@
 \begin{columns}[T,totalwidth=\textwidth]
 \begin{column}{0.47\textwidth}
   \card{navy!35}{softbg}{%
-    {\scriptsize\bfseries\color{navy} Optimal Tuning on Intel i7-10700 (8C/16T)}\\[-2pt]
+    {\scriptsize\bfseries\color{navy} Optimal Tuning (8C/16T)}\\[-2pt]
     \begin{itemize}\scriptsize\setlength{\itemsep}{1.3pt}
       \item \textbf{Leaf capacity:} \textbf{$m=16$} best for large graphs (\textbf{$m=8\text{--}16$} for \texttt{k49}). $m{=}1$: +27--62\% tree/malloc overhead; $m{=}128$: +40--120\% leaf scans.
       \item \textbf{Threads:} \textbf{$p=16$} (matching SMT threads) optimal for Pthreads (0.554\,s \texttt{DBLP}, 0.251\,s \texttt{Amz}) \& OpenCilk; OpenMP plateaus 16--32T.
