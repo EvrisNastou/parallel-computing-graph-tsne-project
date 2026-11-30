@@ -1,9 +1,10 @@
 #include "pthreads_sol.h"
 
-#define CHUNK_SIZE 64
+#define CHUNK_SIZE 64 // Dynamic work-chunk size per mutex acquisition
 
 static int g_num_threads = 0;
 
+/* No-op API compatibility stubs: this implementation spawns and joins threads per phase */
 void init_thread_pool(int num_threads) {
     (void)num_threads;
 }
@@ -17,6 +18,7 @@ void set_num_threads(int p) {
     }
 }
 
+/* Resolves thread count in priority order: set_num_threads -> PTHREADS_NUM_THREADS -> NUM_THREADS -> online CPUs */
 int get_num_threads(void) {
     if (g_num_threads <= 0) {
         const char *env = getenv("PTHREADS_NUM_THREADS");
@@ -37,6 +39,7 @@ int get_num_threads(void) {
     return g_num_threads;
 }
 
+/* Launches num_threads workers (or runs inline when num_threads == 1) with per-thread args[t] or a shared_arg */
 static void run_workers_impl(int num_threads, void *(*fn)(void *), void **args, void *shared_arg) {
     if (num_threads <= 0) {
         return;
@@ -85,6 +88,7 @@ typedef struct {
     pthread_mutex_t lock;
 } PCondCtx;
 
+/* Dynamically pulls node chunks under mutex; solves for beta_i via bisection to match target entropy log(min(u, d_i)) */
 static void *p_cond_worker(void *arg) {
     PCondCtx *ctx = (PCondCtx *)arg;
     const int64_t n = ctx->n;
@@ -127,6 +131,7 @@ static void *p_cond_worker(void *arg) {
                 }
             }
 
+            // Uniform distribution when degree <= u or all edge weights are equal (beta = 0)
             if (d_i <= u || is_uniform) {
                 beta[i] = 0.0;
                 double p_uni = 1.0 / (double)d_i;
@@ -136,6 +141,7 @@ static void *p_cond_worker(void *arg) {
                 continue;
             }
 
+            // Bisection search for beta_i; divide by max_w before pow() to prevent overflow
             double beta_min = 0.0;
             double beta_max = DBL_MAX;
             double beta_cur = 1.0;
@@ -162,7 +168,7 @@ static void *p_cond_worker(void *arg) {
                 if (H > target_H) {
                     beta_min = beta_cur;
                     if (beta_max == DBL_MAX) {
-                        beta_cur *= 2.0;
+                        beta_cur *= 2.0; // Exponentially expand until an upper bracket is found
                     } else {
                         beta_cur = (beta_cur + beta_max) / 2.0;
                     }
@@ -201,6 +207,7 @@ typedef struct {
     pthread_mutex_t lock;
 } SymPCtx;
 
+/* Symmetrizes p_ij = (p_{j|i} + p_{i|j}) / (2n) via linear search for the reverse edge in row j */
 static void *sym_p_worker(void *arg) {
     SymPCtx *ctx = (SymPCtx *)arg;
     const int64_t n = ctx->n;
@@ -269,6 +276,7 @@ typedef struct {
     pthread_mutex_t lock;
 } FAttrCtx;
 
+/* Computes attractive forces F_attr(i) = sum_j (p_ij / (1 + d_ij^2)) * (y_i - y_j) with dynamic chunking */
 static void *f_attr_worker(void *arg) {
     FAttrCtx *ctx = (FAttrCtx *)arg;
     const int64_t n = ctx->n;
@@ -334,6 +342,7 @@ typedef struct {
     double min_y, max_y;
 } BBoxArg;
 
+/* Computes local bounding box and initializes pts[i] = i in a single pass per thread */
 static void *bbox_init_worker(void *arg) {
     BBoxArg *a = (BBoxArg *)arg;
     const double *Y = a->Y;
@@ -361,6 +370,7 @@ static void *bbox_init_worker(void *arg) {
     return NULL;
 }
 
+/* Two-pass counting-sort partition into 4 contiguous quadrant slices (0: NW, 1: NE, 2: SW, 3: SE) */
 static int *partition_quadrants(const int *pts, int count, double x_min, double y_min,
                                 double side, const double *Y,
                                 int counts[4], int offsets[4],
@@ -421,6 +431,7 @@ static Cell *build_cell_seq(const int *pts, int count, double x_min, double y_mi
     cell->N_cell = count;
     cell->r_cell = side * sqrt(2.0);
 
+    // Depth cap (depth >= 40) prevents infinite recursion on coincident points
     if (count <= leaf_capacity || depth >= 40) {
         cell->is_leaf = 1;
         cell->num_points_inside = count;
@@ -535,6 +546,7 @@ Cell *build_quadtree(int64_t n, const double *Y, int leaf_capacity) {
         return root;
     }
 
+    // Serially split the top 1-2 levels into up to 16 independent subtree tasks for parallel build
     Cell *root = (Cell *)calloc(1, sizeof(Cell));
     if (!root) {
         fprintf(stderr, "Memory allocation failed for root cell\n");
@@ -679,6 +691,7 @@ static void *com_worker(void *arg) {
     return NULL;
 }
 
+/* Parallel center of mass computation across up to 16 level-1/2 subtrees, followed by serial root aggregation */
 void compute_centers_of_mass(Cell *cell, const double *Y) {
     if (cell == NULL) return;
 
@@ -856,6 +869,7 @@ static void normalize_frep(int64_t n, double *F_rep, double Z_total, int p) {
     free(nptrs);
 }
 
+/* Runs repulsion workers (Barnes-Hut or direct) with per-thread local_Z, reduces Z_total, and normalizes F_rep */
 static double run_frep_workers(int64_t n, const double *Y, double *F_rep,
                                const Cell *root_cell, double theta,
                                void *(*worker_fn)(void *)) {

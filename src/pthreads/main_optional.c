@@ -11,6 +11,7 @@ typedef struct {
     const double *grad;
 } OptUpdateArgs;
 
+/* Embedding position update using adaptive gain (Jacobs delta-bar-delta) and momentum (0.8, lr = 200.0) */
 static void *opt_update_worker(void *arg) {
     OptUpdateArgs *a = (OptUpdateArgs *)arg;
     for (int64_t i = a->start; i < a->end; i++) {
@@ -42,6 +43,7 @@ static void *opt_update_worker(void *arg) {
     return NULL;
 }
 
+/* Static partitioning of embedding updates across p threads (falls back to serial for n < 1024) */
 static void update_embedding_pthreads(int64_t n, double *Y, double *v,
                                       double *gain, const double *grad, int p) {
     if (p <= 1 || n < 1024) {

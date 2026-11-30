@@ -4,8 +4,7 @@
 #include "../common.h"
 #include <omp.h>
 
-// Ας υποθέσουμε ότι έχουμε n κόμβους, nnz ακμές (non-zero στοιχεία)
-// και τους πίνακες CSR: row_ptr, col_ind, val.
+// Parallel t-SNE routines (OpenMP) for a graph with n nodes and nnz edges (CSR format)
 
 void compute_p_cond(int64_t n, const int64_t *row_ptr, const double *val,
                     double *p_cond, double *beta, double u);

@@ -5,23 +5,21 @@ void compute_p_cond(int64_t n, const int64_t *row_ptr, const double *val,
     double tol = 1e-5;
     int max_iter = 100;
 
-    // Εδώ λέμε στο OpenMP να μοιράσει το for-loop στους πυρήνες του CPU!
+    // Dynamic scheduling (chunks of 64) handles variable node degrees and bisection iteration counts
     #pragma omp parallel for schedule(dynamic, 64)
     for (int64_t i = 0; i < n; i++) {
         int64_t start = row_ptr[i];
         int64_t end = row_ptr[i + 1];
-        int64_t d_i = end - start; // Πλήθος γειτόνων
+        int64_t d_i = end - start;
 
-        // Αν δεν έχει γείτονες, προχωράμε
         if (d_i == 0) {
             beta[i] = 0.0;
             continue;
         }
 
-        // Στόχος εντροπίας: log(min(u, d_i))
+        // Target Shannon entropy for perplexity u: H_target = log(min(u, d_i))
         double target_H = log(fmin(u, (double)d_i));
 
-        // Ελέγχουμε αν όλα τα βάρη είναι ίσα (ή αν είμαστε μη-σταθμισμένο γράφημα)
         int is_uniform = 1;
         double max_w = -1.0;
 
@@ -33,97 +31,87 @@ void compute_p_cond(int64_t n, const int64_t *row_ptr, const double *val,
             }
         }
 
-        // Συνθήκες για ομοιόμορφη κατανομή (Uniform)
+        // Uniform distribution when degree <= u or all edge weights are equal (beta = 0)
         if (d_i <= u || is_uniform) {
             beta[i] = 0.0;
             double p_uni = 1.0 / (double)d_i;
             for (int64_t k = start; k < end; k++) {
                 p_cond[k] = p_uni;
             }
-            continue; // Πάμε στον επόμενο κόμβο
+            continue;
         }
 
-        // --- Διαδικασία Bisection (Δυαδική Αναζήτηση) ---
+        // Bisection search for beta_i matching target_H
         double beta_min = 0.0;
-        double beta_max = DBL_MAX; // Αρχικά άπειρο
+        double beta_max = DBL_MAX;
         double beta_cur = 1.0;
 
         for (int iter = 0; iter < max_iter; iter++) {
             double sum_p = 0.0;
 
-            // Υπολογισμός (w_{ij}/max_w)^beta (με προστασία από υπερχείλιση)
+            // Normalize weights by max_w before exponentiation to prevent overflow
             for (int64_t k = start; k < end; k++) {
                 p_cond[k] = pow(val[k] / max_w, beta_cur);
                 sum_p += p_cond[k];
             }
 
-            // Κανονικοποίηση και υπολογισμός Εντροπίας (H_i)
             double H = 0.0;
             for (int64_t k = start; k < end; k++) {
                 p_cond[k] /= sum_p;
-                if (p_cond[k] > 1e-12) { // Αποφυγή log(0)
+                if (p_cond[k] > 1e-12) { // Guard against log(0)
                     H -= p_cond[k] * log(p_cond[k]);
                 }
             }
 
-            // Ελέγχουμε αν πιάσαμε τον στόχο ή φτάσαμε στο τελευταίο βήμα
             if (fabs(H - target_H) < tol || iter == max_iter - 1) {
                 break;
             }
 
-            // Προσαρμογή του beta
             if (H > target_H) {
-                // Η εντροπία είναι πολύ μεγάλη (απλωμένη κατανομή) -> Χρειαζόμαστε μεγαλύτερο beta
+                // Entropy too high (distribution too flat) -> increase beta
                 beta_min = beta_cur;
                 if (beta_max == DBL_MAX) {
-                    beta_cur *= 2.0; // Διπλασιάζουμε μέχρι να βρούμε άνω όριο
+                    beta_cur *= 2.0; // Exponentially expand until an upper bracket is found
                 } else {
                     beta_cur = (beta_cur + beta_max) / 2.0;
                 }
             } else {
-                // Η εντροπία είναι πολύ μικρή (αιχμηρή κατανομή) -> Χρειαζόμαστε μικρότερο beta
+                // Entropy too low (distribution too sharp) -> decrease beta
                 beta_max = beta_cur;
                 beta_cur = (beta_cur + beta_min) / 2.0;
             }
         }
-        // Αποθηκεύουμε το τελικό beta
         beta[i] = beta_cur;
     }
 }
 
 
+/* Symmetrizes conditional probabilities: p_ij = (p_{j|i} + p_{i|j}) / (2n) */
 void compute_symmetric_P(int64_t n, const int64_t *row_ptr, const int64_t *col_ind,
                          const double *p_cond, double *p_final) {
-
-    // Το OpenMP μοιράζει τους κόμβους i στους πυρήνες
     #pragma omp parallel for schedule(dynamic, 64)
     for (int64_t i = 0; i < n; i++) {
         double inv_2n = 1.0 / (2.0 * (double)n);
 
-        // Κοιτάμε όλους τους γείτονες του κόμβου i
         for (int64_t k = row_ptr[i]; k < row_ptr[i + 1]; k++) {
-            int64_t j = col_ind[k]; // Ο γείτονας j
+            int64_t j = col_ind[k];
 
-            // Ψάχνουμε να βρούμε την αντίστροφη ακμή: από τον j προς τον i
+            // Linear search in row j to locate the reverse edge (j, i)
             int64_t reverse_idx = -1;
-
             int64_t start_j = row_ptr[j];
             int64_t end_j   = row_ptr[j + 1];
 
-            // Απλή γραμμική αναζήτηση στη γραμμή του j (Linear Search)
             for (int64_t m = start_j; m < end_j; m++) {
                 if (col_ind[m] == i) {
                     reverse_idx = m;
-                    break; // Τον βρήκαμε, σταματάμε το ψάξιμο
+                    break;
                 }
             }
 
-            // Υπολογίζουμε την τελική συμμετρική πιθανότητα
             if (reverse_idx != -1) {
                 p_final[k] = (p_cond[k] + p_cond[reverse_idx]) * inv_2n;
             } else {
-                // Σε ένα σωστό, συμμετρικό γράφημα δεν θα μπει ποτέ εδώ.
-                // Το βάζουμε απλά ως δίχτυ ασφαλείας.
+                // Fallback for asymmetric input graphs where reverse edge (j, i) is absent
                 p_final[k] = p_cond[k] * inv_2n;
             }
         }
@@ -131,50 +119,36 @@ void compute_symmetric_P(int64_t n, const int64_t *row_ptr, const int64_t *col_i
 }
 
 
+/* Computes attractive forces: F_attr(i) = sum_j (p_ij / (1 + ||y_i - y_j||^2)) * (y_i - y_j) */
 void compute_F_attr(int64_t n, const int64_t *row_ptr, const int64_t *col_ind,
                     const double *p_final, const double *Y, double *F_attr) {
-
-    // Μοιράζουμε τους κόμβους στους πυρήνες (dynamic για ανομοιόμορφους βαθμούς κόμβων)
+    // Dynamic scheduling balances non-uniform node degrees
     #pragma omp parallel for schedule(dynamic, 64)
     for (int64_t i = 0; i < n; i++) {
-
-        // Διαβάζουμε τις συντεταγμένες του κόμβου i
         double yi_x = Y[2 * i];
         double yi_y = Y[2 * i + 1];
 
         double force_x = 0.0;
         double force_y = 0.0;
 
-        // Διατρέχουμε τους γείτονες του i
         for (int64_t k = row_ptr[i]; k < row_ptr[i + 1]; k++) {
-            int64_t j = col_ind[k]; // Ο γείτονας j
-
-            // Διαβάζουμε τις συντεταγμένες του κόμβου j
-            double yj_x = Y[2 * j];
-            double yj_y = Y[2 * j + 1];
-
-            // Υπολογίζουμε τη διαφορά (yi - yj)
-            double diff_x = yi_x - yj_x;
-            double diff_y = yi_y - yj_y;
-
-            // Τετραγωνισμένη απόσταση: d_ij^2 = (xi-xj)^2 + (yi-yj)^2
+            int64_t j = col_ind[k];
+            double diff_x = yi_x - Y[2 * j];
+            double diff_y = yi_y - Y[2 * j + 1];
             double d_ij_sq = diff_x * diff_x + diff_y * diff_y;
-
-            // Το βάρος A_ij = p_ij / (1 + d_ij^2)
             double A_ij = p_final[k] / (1.0 + d_ij_sq);
 
-            // Προσθέτουμε την έλξη στις συνολικές δυνάμεις
             force_x += A_ij * diff_x;
             force_y += A_ij * diff_y;
         }
 
-        // Αποθηκεύουμε την τελική ελκτική δύναμη για τον κόμβο i
         F_attr[2 * i] = force_x;
         F_attr[2 * i + 1] = force_y;
     }
 }
 
 
+/* Recursively builds a quadtree cell by partitioning space into 4 quadrants */
 static Cell *build_cell(const int *pts, int count, double x_min, double y_min,
                         double side, const double *Y, int leaf_capacity, int depth) {
     if (count == 0) {
@@ -188,8 +162,9 @@ static Cell *build_cell(const int *pts, int count, double x_min, double y_min,
     }
 
     cell->N_cell = count;
-    cell->r_cell = side * sqrt(2.0);
+    cell->r_cell = side * sqrt(2.0); // Cell diagonal used by the Barnes-Hut criterion
 
+    // Depth cap (depth >= 40) prevents infinite recursion on coincident points
     if (count <= leaf_capacity || depth >= 40) {
         cell->is_leaf = 1;
         cell->num_points_inside = count;
@@ -209,7 +184,7 @@ static Cell *build_cell(const int *pts, int count, double x_min, double y_min,
     double mid_x = x_min + half;
     double mid_y = y_min + half;
 
-    // 0: πάνω-αριστερά, 1: πάνω-δεξιά, 2: κάτω-αριστερά, 3: κάτω-δεξιά
+    // Pass 1: count points per quadrant (0: NW, 1: NE, 2: SW, 3: SE)
     int counts[4] = {0, 0, 0, 0};
     for (int p = 0; p < count; p++) {
         int idx = pts[p];
@@ -225,6 +200,7 @@ static Cell *build_cell(const int *pts, int count, double x_min, double y_min,
         exit(1);
     }
 
+    // Pass 2: counting-sort partition into contiguous per-quadrant slices in q_buf
     int offsets[4];
     offsets[0] = 0;
     offsets[1] = counts[0];
@@ -243,6 +219,7 @@ static Cell *build_cell(const int *pts, int count, double x_min, double y_min,
     double child_x[4] = {x_min, mid_x, x_min, mid_x};
     double child_y[4] = {mid_y, mid_y, y_min, y_min};
 
+    // Spawn OpenMP tasks above the 4096-point cutoff; taskwait keeps q_buf alive until children finish
     if (count > 4096) {
         for (int q = 0; q < 4; q++) {
             if (counts[q] > 0) {
@@ -286,6 +263,7 @@ Cell *build_quadtree(int64_t n, const double *Y, int leaf_capacity) {
         if (y > max_y) max_y = y;
     }
 
+    // Square bounding box with small padding (*1.001 + 1e-9) so all points lie strictly inside
     double cx = 0.5 * (min_x + max_x);
     double cy = 0.5 * (min_y + max_y);
     double side = fmax(max_x - min_x, max_y - min_y) * 1.001 + 1e-9;
@@ -303,6 +281,7 @@ Cell *build_quadtree(int64_t n, const double *Y, int leaf_capacity) {
         pts[i] = (int)i;
     }
 
+    // Single thread seeds the root call while the remaining threads execute spawned tasks
     Cell *root = NULL;
     #pragma omp parallel
     {
@@ -315,6 +294,7 @@ Cell *build_quadtree(int64_t n, const double *Y, int leaf_capacity) {
 }
 
 
+/* Recursive bottom-up center of mass aggregation using OpenMP tasks above the 4096-point cutoff */
 static void compute_centers_of_mass_rec(Cell *cell, const double *Y) {
     if (cell == NULL) {
         return;
@@ -380,6 +360,7 @@ void compute_centers_of_mass(Cell *cell, const double *Y) {
 }
 
 
+/* Approximate Barnes-Hut repulsion (dynamic scheduling handles uneven tree traversal depths) */
 double compute_F_rep(int64_t n, const double *Y, double *F_rep,
                      const Cell *root_cell, double theta) {
     double Z_total = 0.0;
@@ -407,6 +388,7 @@ double compute_F_rep(int64_t n, const double *Y, double *F_rep,
 }
 
 
+/* Exact O(n^2) pairwise repulsion (static scheduling since every node performs uniform O(n) work) */
 double compute_F_rep_direct(int64_t n, const double *Y, double *F_rep) {
     double Z_total = 0.0;
 
@@ -448,6 +430,7 @@ double compute_F_rep_direct(int64_t n, const double *Y, double *F_rep) {
 }
 
 
+/* t-SNE cost gradient: grad = 4 * (F_attr - F_rep) */
 void compute_gradient(int64_t n, const double *F_attr, const double *F_rep, double *grad) {
     #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < 2 * n; i++) {

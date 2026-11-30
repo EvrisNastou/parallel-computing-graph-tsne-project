@@ -10,18 +10,18 @@
 #include <float.h>
 
 typedef struct Cell {
-    int is_leaf;              // 1 αν είναι φύλλο (δεν έχει παιδιά), 0 αν είναι εσωτερικός κόμβος
-    int N_cell;               // Συνολικό πλήθος σημείων που περιέχονται στο κελί (και στα παιδιά του)
+    int is_leaf;              // 1 for leaf node, 0 for internal node
+    int N_cell;               // Total number of points contained in this cell's subtree
 
-    double center_x;          // Συντεταγμένη X του κέντρου μάζας
-    double center_y;          // Συντεταγμένη Y του κέντρου μάζας
-    double r_cell;            // Το μήκος της διαγωνίου του κελιού
+    double center_x;          // Center of mass X coordinate
+    double center_y;          // Center of mass Y coordinate
+    double r_cell;            // Cell diagonal length (used by the Barnes-Hut criterion)
 
-    struct Cell *children[4]; // Δείκτες στα 4 υπο-κελιά (πάνω-αριστερά, πάνω-δεξιά, κάτω-αριστερά, κάτω-δεξιά)
+    struct Cell *children[4]; // Child quadrants: 0=NW, 1=NE, 2=SW, 3=SE
 
-    // --- Τα παρακάτω έχουν νόημα ΜΟΝΟ αν το κελί είναι φύλλο (is_leaf == 1) ---
-    int num_points_inside;    // Πόσα σημεία έχουν πέσει μέσα σε αυτό το συγκεκριμένο φύλλο
-    int *point_indices;       // Δυναμικός πίνακας που κρατάει τα IDs (δείκτες i) των σημείων
+    // Leaf-only fields (valid when is_leaf == 1)
+    int num_points_inside;    // Number of points stored directly in this leaf
+    int *point_indices;       // Dynamic array of point indices belonging to this leaf
 } Cell;
 
 /* Quadtree & Barnes-Hut common helpers */
@@ -45,7 +45,7 @@ int save_results_mat(const char *out_path, int64_t n,
 int write_embedding_csv(const char *path, int64_t n,
                         const double *Y, const int64_t *label);
 
-/* Repulsion subset benchmark & crossover search (Direct O(n^2) vs Barnes-Hut) */
+/* Function pointer table abstracting repulsion backends for unified benchmarking */
 typedef struct {
     Cell  *(*build_quadtree)(int64_t n, const double *Y, int leaf_capacity);
     void   (*compute_centers_of_mass)(Cell *cell, const double *Y);
@@ -54,6 +54,7 @@ typedef struct {
     double (*compute_F_rep_direct)(int64_t n, const double *Y, double *F_rep);
 } RepulsionOps;
 
+/* Timing breakdown and relative error metrics comparing Barnes-Hut against Direct O(n^2) */
 typedef struct {
     int64_t n;
     int     reps;

@@ -50,6 +50,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* Repulsion benchmark fast path (loads only coordinates Y0, skipping graph I/O) */
     if (subset_n > 0 || run_crossover) {
         state_t S;
         if (read_state(graph_base, &S)) {
@@ -127,7 +128,7 @@ int main(int argc, char **argv) {
     printf("Graph: %s (n = %lld, nnz = %lld, u = %g, theta = %g, leaf_capacity = %d, threads = %d)\n",
            graph_base, (long long)n, (long long)nnz, S.u, S.theta, leaf_capacity, get_num_threads());
 
-    // 1. Compute P (conditional probabilities + symmetrization)
+    // 1. Compute P (conditional probabilities + symmetrization; for symmetric graphs CSC == CSR)
     double t0 = get_wtime();
     compute_p_cond(n, W.colptr, W.val, p_cond, beta, S.u);
     double t1 = get_wtime();

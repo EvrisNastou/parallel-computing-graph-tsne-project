@@ -22,7 +22,7 @@ void free_quadtree(Cell *cell) {
     free(cell);
 }
 
-// Η συνάρτηση που υπολογίζει την άπωση για ΕΝΑΝ κόμβο i
+/* Computes unnormalized repulsive force and Z contribution for a single node i via Barnes-Hut */
 void compute_repulsion_for_node(int i, double yi_x, double yi_y, const double *Y,
                                 double *F_rep_x, double *F_rep_y, double *Z_i,
                                 const Cell *root_cell, double theta) {
@@ -37,7 +37,7 @@ void compute_repulsion_for_node(int i, double yi_x, double yi_y, const double *Y
         return;
     }
 
-    // Στοίβα αντί για αναδρομή για ταχύτερη διάσχιση του δέντρου
+    // Explicit stack avoids recursion overhead during quadtree traversal
     const Cell *stack[256];
     int stack_ptr = 0;
 
@@ -53,9 +53,8 @@ void compute_repulsion_for_node(int i, double yi_x, double yi_y, const double *Y
         double dist_sq = diff_x * diff_x + diff_y * diff_y;
         double dist = sqrt(dist_sq);
 
-        // Κριτήριο Barnes-Hut: r_cell / dist < theta
+        // Barnes-Hut opening criterion: approximate distant cell as a single mass N_cell
         if (dist > 0.0 && (cell->r_cell / dist) < theta) {
-            // Το κελί προσεγγίζεται ολόκληρο ως ένα σημείο μάζας N_cell
             double mult_Z = 1.0 / (1.0 + dist_sq);
             double mult_F = mult_Z * mult_Z;
 
@@ -65,7 +64,7 @@ void compute_repulsion_for_node(int i, double yi_x, double yi_y, const double *Y
         } else if (cell->is_leaf) {
             for (int p = 0; p < cell->num_points_inside; p++) {
                 int j = cell->point_indices[p];
-                if (i == j) continue; // Αγνοούμε τον εαυτό μας (self-interaction)
+                if (i == j) continue; // Skip self-interaction
 
                 double dx = yi_x - Y[2 * j];
                 double dy = yi_y - Y[2 * j + 1];
@@ -79,7 +78,7 @@ void compute_repulsion_for_node(int i, double yi_x, double yi_y, const double *Y
                 force_y += mult_F * dy;
             }
         } else {
-            // Ανοίγουμε το κελί και βάζουμε τα παιδιά του στη στοίβα
+            // Cell too close: descend into non-empty child quadrants
             for (int c = 0; c < 4; c++) {
                 if (cell->children[c] != NULL) {
                     stack[stack_ptr++] = cell->children[c];
@@ -93,6 +92,7 @@ void compute_repulsion_for_node(int i, double yi_x, double yi_y, const double *Y
     *Z_i = z_sum;
 }
 
+/* Monotonic wall-clock time in seconds, unaffected by system clock adjustments */
 double get_wtime(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -108,6 +108,7 @@ double max_abs_diff(int64_t len, const double *a, const double *b) {
     return max_err;
 }
 
+/* L_inf relative error: max|val - ref| / max|ref| (falls back to absolute error if max|ref| == 0) */
 double rel_max_error(int64_t len, const double *val, const double *ref) {
     double max_diff = 0.0;
     double max_ref = 0.0;
@@ -126,6 +127,7 @@ int has_ref_file(const char *graph_base) {
     return (access(path, R_OK) == 0) ? 1 : 0;
 }
 
+/* Creates all intermediate parent directories for filepath (mkdir -p equivalent) */
 static void ensure_parent_dir(const char *filepath) {
     char tmp[4096];
     snprintf(tmp, sizeof(tmp), "%s", filepath);
@@ -137,16 +139,17 @@ static void ensure_parent_dir(const char *filepath) {
         if (*p == '/') {
             *p = '\0';
             if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
-                /* ignore intermediate errors, final mkdir/open will report if needed */
+                /* Intermediate errors ignored; final file open reports failure if needed */
             }
             *p = '/';
         }
     }
     if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
-        /* ignore */
+        /* Ignored here */
     }
 }
 
+/* Maps an input path (<prefix>/data/<name>) to an output path (<prefix>/results/<subdir>/<name><ext>) */
 void build_results_path(const char *graph_base, const char *subdir,
                         const char *ext, char *out_buf, size_t buf_len) {
     const char *slash = strrchr(graph_base, '/');
@@ -164,11 +167,12 @@ void build_results_path(const char *graph_base, const char *subdir,
     }
 }
 
+/* Saves outputs in MATLAB v7.3 (HDF5) format without duplicating large arrays in memory */
 int save_results_mat(const char *out_path, int64_t n,
                      const double *beta, const double *Fattr,
                      const double *Frep, double Z) {
     ensure_parent_dir(out_path);
-    /* Remove existing file first because HDF5/MAT73 create fails if file already exists */
+    /* Remove existing file first because Mat_CreateVer with HDF5 fails if the target exists */
     unlink(out_path);
 
     mat_t *mat = Mat_CreateVer(out_path, NULL, MAT_FT_MAT73);
@@ -294,6 +298,7 @@ int benchmark_repulsion_subset(int64_t n_total, const double *Y_full,
     double min_t = (probe_bh < probe_dir) ? probe_bh : probe_dir;
     double max_t = (probe_bh > probe_dir) ? probe_bh : probe_dir;
 
+    /* For fast runs (<50 ms), repeat 3-51 times and report the median to reduce timer noise */
     int reps = 1;
     if (max_t < 0.05) {
         double target = 0.03;
@@ -301,7 +306,7 @@ int benchmark_repulsion_subset(int64_t n_total, const double *Y_full,
         reps = (int)est;
         if (reps < 5) reps = 5;
         if (reps > 51) reps = 51;
-        /* Keep total per-point benchmark time bounded */
+        /* Cap total per-point benchmark duration around ~0.30 s */
         if (max_t > 0.0 && (double)reps * max_t > 0.30) {
             reps = (int)(0.30 / max_t);
             if (reps < 3) reps = 3;
@@ -421,6 +426,7 @@ int run_crossover_search(const char *graph_base, int64_t n_total, const double *
     int64_t first_bh_n    = -1;
     int     bh_wins       = 0;
 
+    /* Exponential doubling until Barnes-Hut beats Direct twice consecutively */
     for (int64_t cur_n = start_n; ; ) {
         RepulsionBenchResult res;
         if (benchmark_repulsion_subset(n_total, Y_full, cur_n, leaf_capacity, theta, ops, &res) != 0) {
@@ -463,7 +469,7 @@ int run_crossover_search(const char *graph_base, int64_t n_total, const double *
         return 0;
     }
 
-    /* Binary search refinement between last_direct_n and first_bh_n */
+    /* Binary search refinement in [last_direct_n, first_bh_n] within ~5% tolerance */
     int64_t lo = last_direct_n;
     int64_t hi = first_bh_n;
     int64_t tol = lo / 20;

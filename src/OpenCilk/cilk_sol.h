@@ -3,6 +3,7 @@
 
 #include "../common.h"
 
+/* Serial fallback definitions when compiling without OpenCilk support */
 #if defined(__cilk) || defined(__opencilk)
 #include <cilk/cilk.h>
 #include <cilk/cilk_api.h>
@@ -13,8 +14,7 @@
 static inline unsigned __cilkrts_get_nworkers(void) { return 1; }
 #endif
 
-// Ας υποθέσουμε ότι έχουμε n κόμβους, nnz ακμές (non-zero στοιχεία)
-// και τους πίνακες CSR: row_ptr, col_ind, val.
+// Parallel t-SNE routines (OpenCilk) for a graph with n nodes and nnz edges (CSR format)
 
 void compute_p_cond(int64_t n, const int64_t *row_ptr, const double *val,
                     double *p_cond, double *beta, double u);

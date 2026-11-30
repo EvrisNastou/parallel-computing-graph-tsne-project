@@ -1,9 +1,9 @@
 #include "pthreads_sol.h"
 
-#define CHUNK_SIZE 64
-#define QT_MIN_PARALLEL_N 4096
-#define QT_MIN_PER_THREAD 8192
-#define QT_MAX_SPLIT_ROUNDS 4
+#define CHUNK_SIZE 64          // Dynamic work-chunk size per mutex acquisition
+#define QT_MIN_PARALLEL_N 4096 // Minimum cell point count for parallel quadtree splitting
+#define QT_MIN_PER_THREAD 8192 // Minimum points per thread for O(n) root scans
+#define QT_MAX_SPLIT_ROUNDS 4  // Maximum parallel BFS split rounds to build the task frontier
 
 static int g_num_threads = 0;
 
@@ -13,6 +13,7 @@ void set_num_threads(int p) {
     }
 }
 
+/* Resolves thread count in priority order: set_num_threads -> PTHREADS_NUM_THREADS -> NUM_THREADS -> online CPUs */
 int get_num_threads(void) {
     if (g_num_threads <= 0) {
         const char *env = getenv("PTHREADS_NUM_THREADS");
@@ -33,6 +34,7 @@ int get_num_threads(void) {
     return g_num_threads;
 }
 
+/* Launches num_threads workers (or runs inline when num_threads == 1) with per-thread args[t] or a shared_arg */
 static void run_workers_impl(int num_threads, void *(*fn)(void *), void **args, void *shared_arg) {
     if (num_threads <= 0) {
         return;
@@ -81,6 +83,7 @@ typedef struct {
     pthread_mutex_t lock;
 } PCondCtx;
 
+/* Dynamically pulls node chunks under mutex; solves for beta_i via bisection to match target entropy log(min(u, d_i)) */
 static void *p_cond_worker(void *arg) {
     PCondCtx *ctx = (PCondCtx *)arg;
     const int64_t n = ctx->n;
@@ -123,6 +126,7 @@ static void *p_cond_worker(void *arg) {
                 }
             }
 
+            // Uniform distribution when degree <= u or all edge weights are equal (beta = 0)
             if (d_i <= u || is_uniform) {
                 beta[i] = 0.0;
                 double p_uni = 1.0 / (double)d_i;
@@ -132,6 +136,7 @@ static void *p_cond_worker(void *arg) {
                 continue;
             }
 
+            // Bisection search for beta_i; divide by max_w before pow() to prevent overflow
             double beta_min = 0.0;
             double beta_max = DBL_MAX;
             double beta_cur = 1.0;
@@ -158,7 +163,7 @@ static void *p_cond_worker(void *arg) {
                 if (H > target_H) {
                     beta_min = beta_cur;
                     if (beta_max == DBL_MAX) {
-                        beta_cur *= 2.0;
+                        beta_cur *= 2.0; // Exponentially expand until an upper bracket is found
                     } else {
                         beta_cur = (beta_cur + beta_max) / 2.0;
                     }
@@ -197,6 +202,7 @@ typedef struct {
     pthread_mutex_t lock;
 } SymPCtx;
 
+/* Symmetrizes p_ij = (p_{j|i} + p_{i|j}) / (2n) via linear search for the reverse edge in row j */
 static void *sym_p_worker(void *arg) {
     SymPCtx *ctx = (SymPCtx *)arg;
     const int64_t n = ctx->n;
@@ -265,6 +271,7 @@ typedef struct {
     pthread_mutex_t lock;
 } FAttrCtx;
 
+/* Computes attractive forces F_attr(i) = sum_j (p_ij / (1 + d_ij^2)) * (y_i - y_j) with dynamic chunking */
 static void *f_attr_worker(void *arg) {
     FAttrCtx *ctx = (FAttrCtx *)arg;
     const int64_t n = ctx->n;
@@ -330,6 +337,7 @@ typedef struct {
     double min_y, max_y;
 } BBoxArg;
 
+/* Computes local bounding box and initializes pts[i] = i in a single pass per thread */
 static void *bbox_init_worker(void *arg) {
     BBoxArg *a = (BBoxArg *)arg;
     const double *Y = a->Y;
@@ -369,6 +377,7 @@ typedef struct {
     int pos[4];
 } RootPartArg;
 
+/* Pass 1 of parallel root partition: per-thread local 4-quadrant histogram */
 static void *root_count_worker(void *arg) {
     RootPartArg *a = (RootPartArg *)arg;
     const double *Y = a->Y;
@@ -390,6 +399,7 @@ static void *root_count_worker(void *arg) {
     return NULL;
 }
 
+/* Pass 2 of parallel root partition: lock-free scatter into each thread's disjoint pos[q] offsets */
 static void *root_scatter_worker(void *arg) {
     RootPartArg *a = (RootPartArg *)arg;
     const double *Y = a->Y;
@@ -409,6 +419,7 @@ static void *root_scatter_worker(void *arg) {
     return NULL;
 }
 
+/* Two-pass counting-sort partition into 4 contiguous quadrant slices (0: NW, 1: NE, 2: SW, 3: SE) */
 static int *partition_quadrants(const int *pts, int count, double x_min, double y_min,
                                 double side, const double *Y,
                                 int counts[4], int offsets[4],
@@ -469,6 +480,7 @@ static Cell *build_cell_seq(const int *pts, int count, double x_min, double y_mi
     cell->N_cell = count;
     cell->r_cell = side * sqrt(2.0);
 
+    // Depth cap (depth >= 40) prevents infinite recursion on coincident points
     if (count <= leaf_capacity || depth >= 40) {
         cell->is_leaf = 1;
         cell->num_points_inside = count;
@@ -511,17 +523,21 @@ typedef struct {
 
 typedef struct {
     const double *Y;
-    int *buf_a; /* valid for even depths (0, 2, 4, ...) */
-    int *buf_b; /* valid for odd  depths (1, 3, 5, ...) */
+    int *buf_a; /* Active point buffer for even depths (0, 2, 4, ...) */
+    int *buf_b; /* Active point buffer for odd  depths (1, 3, 5, ...) */
     const BuildTask *in_tasks;
     const int *split_indices;
     int num_splittable;
-    BuildTask *out_tasks; /* 4 slots per splittable task */
+    BuildTask *out_tasks; /* 4 output slots per splittable task */
     int *out_counts;
     int next_slot;
     pthread_mutex_t lock;
 } ParSplitCtx;
 
+/*
+ * Splits cells one level in parallel using ping-pong buffers (buf_a for even, buf_b for odd depths).
+ * Each parent writes to its disjoint [pt_start, pt_start + count) slice and emits up to 4 child tasks at 4*slot.
+ */
 static void *par_split_worker(void *arg) {
     ParSplitCtx *ctx = (ParSplitCtx *)arg;
     const double *Y = ctx->Y;
@@ -638,7 +654,7 @@ Cell *build_quadtree(int64_t n, const double *Y, int leaf_capacity) {
         exit(1);
     }
 
-    /* Cap threads for O(n) root scans so small datasets avoid excessive launch overhead */
+    /* Cap threads for O(n) root scans to avoid launch overhead on small datasets */
     int p_scan = p;
     if (p_scan > 1 && n < (int64_t)p_scan * QT_MIN_PER_THREAD) {
         p_scan = (int)(n / QT_MIN_PER_THREAD);
@@ -686,7 +702,7 @@ Cell *build_quadtree(int64_t n, const double *Y, int leaf_capacity) {
         exit(1);
     }
 
-    /* Level 0: parallel 4-way partition of the root across p_scan threads (buf_a -> buf_b) */
+    /* Level 0: parallel 4-way root partition across p_scan threads (buf_a -> buf_b) */
     const double half  = 0.5 * side;
     const double mid_x = x_min + half;
     const double mid_y = y_min + half;
@@ -759,7 +775,7 @@ Cell *build_quadtree(int64_t n, const double *Y, int leaf_capacity) {
         num_tasks++;
     }
 
-    /* Scalable parallel split rounds beyond the 16-task cap until target_tasks is reached */
+    /* Iterative parallel BFS split rounds until at least 2*p independent tasks are produced */
     int target_tasks = p * 2;
     for (int round = 0; round < QT_MAX_SPLIT_ROUNDS && num_tasks < target_tasks; round++) {
         int *split_indices = (int *)malloc((size_t)num_tasks * sizeof(int));
@@ -915,7 +931,7 @@ void compute_centers_of_mass(Cell *cell, const double *Y) {
         return;
     }
 
-    /* Expand top levels into a scalable frontier beyond 16 subtrees */
+    /* BFS expansion of top levels into a frontier of >= 2*p independent subtrees */
     const int max_levels = QT_MAX_SPLIT_ROUNDS + 1;
     const int target_tasks = p * 2;
 
@@ -970,7 +986,7 @@ void compute_centers_of_mass(Cell *cell, const double *Y) {
         pthread_mutex_destroy(&ctx.lock);
     }
 
-    /* Aggregate bottom-up through expanded parent levels back to root */
+    /* Bottom-up center of mass aggregation through expanded parent levels back to the root */
     for (int lvl = num_levels - 1; lvl >= 0; lvl--) {
         for (int i = 0; i < parent_counts[lvl]; i++) {
             aggregate_children_com(parent_levels[lvl][i]);
@@ -1112,6 +1128,7 @@ static void normalize_frep(int64_t n, double *F_rep, double Z_total, int p) {
     free(nptrs);
 }
 
+/* Runs repulsion workers (Barnes-Hut or direct) with per-thread local_Z, reduces Z_total, and normalizes F_rep */
 static double run_frep_workers(int64_t n, const double *Y, double *F_rep,
                                const Cell *root_cell, double theta,
                                void *(*worker_fn)(void *)) {

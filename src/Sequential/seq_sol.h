@@ -3,8 +3,7 @@
 
 #include "../common.h"
 
-// Ας υποθέσουμε ότι έχουμε n κόμβους, nnz ακμές (non-zero στοιχεία)
-// και τους πίνακες CSR: row_ptr, col_ind, val.
+// Sequential t-SNE routines for a graph with n nodes and nnz edges (CSR format: row_ptr, col_ind, val)
 
 void compute_p_cond(int64_t n, const int64_t *row_ptr, const double *val,
                     double *p_cond, double *beta, double u);

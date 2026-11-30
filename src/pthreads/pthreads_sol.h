@@ -5,8 +5,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
-// Ας υποθέσουμε ότι έχουμε n κόμβους, nnz ακμές (non-zero στοιχεία)
-// και τους πίνακες CSR: row_ptr, col_ind, val.
+// Parallel t-SNE routines (POSIX threads with scalable quadtree build) for a CSR graph
 
 void set_num_threads(int p);
 int get_num_threads(void);

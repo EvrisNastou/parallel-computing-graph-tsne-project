@@ -113,6 +113,7 @@ int main(int argc, char **argv) {
             double vx = v[2 * i];
             double vy = v[2 * i + 1];
 
+            /* Adaptive gain (Jacobs delta-bar-delta): increase when gradient aligns with velocity, decay otherwise */
             double dot = gx * vx + gy * vy;
             double g_val = gain[i];
             if (dot < 0.0) {
@@ -125,6 +126,7 @@ int main(int argc, char **argv) {
             }
             gain[i] = g_val;
 
+            // Momentum velocity update (momentum = 0.8, learning rate = 200.0) and position step
             vx = 0.8 * vx - 200.0 * g_val * gx;
             vy = 0.8 * vy - 200.0 * g_val * gy;
             v[2 * i]     = vx;
