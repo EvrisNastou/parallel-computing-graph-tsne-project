@@ -12,3 +12,12 @@ src/pthreads_old/tsne_pthreads
 src/pthreads_old/tsne_pthreads_opt
 .vscode/
 .clangd
+doc/*.aux
+doc/*.log
+doc/*.out
+doc/*.toc
+doc/*.nav
+doc/*.snm
+doc/*.vrb
+doc/*.fls
+doc/*.fdb_latexmk

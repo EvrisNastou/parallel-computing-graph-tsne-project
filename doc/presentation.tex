@@ -118,7 +118,7 @@
   \bottomrule
   \end{tabular}}\\[5pt]
   \card{okborder!50}{okbg}{%
-    {\scriptsize\textbf{Test Host:} 8 physical cores / 16 threads, 62\,GiB RAM $\cdot$ GCC 16.2.1 \& OpenCilk 3.0.0 (\texttt{-O3}). All 4 backends agree vs.\ \texttt{-ref.mat} ($F^{\mathrm{rep}}\le 8.3\times 10^{-3}$).}
+    {\scriptsize\textbf{Test Host:} Intel Core i7-10700 @ 2.90\,GHz (8C/16T, 62\,GiB RAM) $\cdot$ GCC 16.2.1 \& OpenCilk 3.0.0 (\texttt{-O3}). All 4 backends agree vs.\ \texttt{-ref.mat} ($F^{\mathrm{rep}}\le 8.3\times 10^{-3}$).}
   }
 \end{column}
 \end{columns}
@@ -181,7 +181,7 @@
   \textbf{Phase (Seq)} & \textbf{Model} & \textbf{Pred.} & \textbf{Actual} & \textbf{Diff} \\
   \midrule
   $P$ (total) & $O(\mathrm{nnz})$ & 1.477\,s & 1.512\,s & \textbf{+2.4\%} \\
-  $P$ (lin.\ srch) & $O(\mathrm{nnz}\cdot\bar{d})$ & 13.67\,s & 1.512\,s & $-$89\% \\
+  $P$ (lin.\ srch) & $O(\mathrm{nnz}\cdot\bar{d})$ & 15.07\,s & 1.512\,s & $-$90\% \\
   Attraction & $O(\mathrm{nnz})$ & 0.140\,s & 0.072\,s & \textbf{$-$48\%} \\
   Quadtree build & $O(n\log n)$ & 0.030\,s & 0.037\,s & +25\% \\
   Centers of mass & $O(n)$ & 0.0025\,s & 0.0047\,s & +89\% \\

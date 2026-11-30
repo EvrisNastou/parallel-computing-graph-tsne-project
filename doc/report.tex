@@ -96,7 +96,7 @@ All datasets exhibit severe degree skew (e.g., \texttt{coPapersDBLP}: degree min
 \end{itemize}
 
 \subsection{Test Machine \& Compiler Configuration}
-All benchmarks ran on a Linux x86\_64 machine with \textbf{8 physical cores and 16 threads} (\textbf{62\,GiB RAM}). Compilers: \textbf{GCC 16.2.1} (\texttt{-O3 -Wall} with \texttt{-fopenmp} / \texttt{-pthread}) for Sequential, OpenMP, and Pthreads; \textbf{OpenCilk 3.0.0 / Clang 19.1.7} (\texttt{-O3 -Wall -fopencilk}) for OpenCilk; linked with \texttt{libmatio} and \texttt{-lm}. Each scaling point reports the median of 3 runs (file I/O excluded).
+Benchmarks ran on Linux x86\_64 with an \textbf{Intel Core i7-10700} (\textbf{2.90\,GHz}, \textbf{8 cores / 16 threads}, \textbf{62\,GiB RAM}). Compilers: \textbf{GCC 16.2.1} (\texttt{-O3 -Wall}, \texttt{-fopenmp}/\texttt{-pthread}) for Sequential, OpenMP, Pthreads; \textbf{OpenCilk 3.0.0 / Clang 19.1.7} (\texttt{-O3 -Wall -fopencilk}) for OpenCilk; linked with \texttt{libmatio} and \texttt{-lm}. Timings report the median of 3 runs (I/O excluded).
 
 \section{Complexity Analysis: Theory vs. Measurements}
 
@@ -160,7 +160,7 @@ Before benchmarking \texttt{coPapersDBLP} ($n=540{,}486$, $\mathrm{nnz}=30.49\te
 \textbf{Phase} & \textbf{Model} & \textbf{Pred.} & \textbf{Actual} & \textbf{Diff} & \textbf{Pred.} & \textbf{Actual} & \textbf{Diff} \\
 \midrule
 $P$ (total) & $O(\mathrm{nnz})$ & 1.477 & 1.512 & +2.4\% & 0.231 & 0.196 & $-$15\% \\
-$P$ (lin.\ srch) & $O(\mathrm{nnz}\cdot\bar{d})$ & 13.67 & 1.512 & $-$89\% & -- & -- & -- \\
+$P$ (lin.\ srch) & $O(\mathrm{nnz}\cdot\bar{d})$ & 15.07 & 1.512 & $-$90\% & -- & -- & -- \\
 Attraction & $O(\mathrm{nnz})$ & 0.140 & 0.072 & $-$48\% & 0.035 & 0.017 & $-$50\% \\
 QT Build & $O(n\log n)$ & 0.030 & 0.037 & +25\% & 0.0092 & 0.0093 & +2.0\% \\
 CoM & $O(n)$ & 0.0025 & 0.0047 & +89\% & 0.0008 & 0.0015 & +75\% \\
@@ -172,7 +172,7 @@ Gradient & $O(n)$ & 0.0026 & 0.0027 & +4.1\% & 0.0010 & 0.0010 & +0.7\% \\
 
 \noindent\textbf{Why Reality Diverged from Pure Asymptotics:}
 \begin{enumerate}
-  \item \textbf{Weighted vs.\ Unweighted $P$:} Extrapolating from weighted \texttt{k49} ($P=0.237\,\text{s}$ at $\mathrm{nnz}=618\text{k}$) would predict $>11.7\,\text{s}$ because \texttt{k49} runs bisection (\texttt{pow}/\texttt{log}), whereas unweighted graphs skip bisection. From unweighted \texttt{com-Amazon}, a naive $O(\mathrm{nnz}\cdot\bar{d})$ linear-search model predicts $13.67\,\text{s}$ ($9\times$ too high!), whereas pure $O(\mathrm{nnz})$ lands within \textbf{+2.4\%} ($1.477$ vs.\ $1.512\,\text{s}$). On \texttt{com-Amazon} ($\bar{d}=5.5$), each reverse-edge lookup is dominated by one random LLC miss to \texttt{col\_ind[row\_ptr[j]]}; on \texttt{coPapersDBLP}, once that cache line arrives, sequentially scanning $\sim 28$ contiguous \texttt{int64\_t} entries is hardware-prefetched at near-zero marginal cost.
+  \item \textbf{Weighted vs.\ Unweighted $P$:} Extrapolating from weighted \texttt{k49} ($P=0.237\,\text{s}$ at $\mathrm{nnz}=618\text{k}$) would predict $>11.7\,\text{s}$ because \texttt{k49} runs bisection (\texttt{pow}/\texttt{log}), whereas unweighted graphs skip bisection. From unweighted \texttt{com-Amazon}, a naive $O(\mathrm{nnz}\cdot\bar{d})$ linear-search model predicts $15.07\,\text{s}$ ($10\times$ too high!), whereas pure $O(\mathrm{nnz})$ lands within \textbf{+2.4\%} ($1.477$ vs.\ $1.512\,\text{s}$). On \texttt{com-Amazon} ($\bar{d}=5.5$), each reverse-edge lookup is dominated by one random LLC miss to \texttt{col\_ind[row\_ptr[j]]}; on \texttt{coPapersDBLP}, once that cache line arrives, sequentially scanning $\sim 28$ contiguous \texttt{int64\_t} entries is hardware-prefetched at near-zero marginal cost.
   \item \textbf{Attraction ($-$48\% faster):} With $10.2\times$ higher average degree, \texttt{coPapersDBLP} amortizes outer-loop per-node overhead (\texttt{row\_ptr}, \texttt{Y[2*i]}, \texttt{F\_attr}) across $10\times$ more edges and streams \texttt{col\_ind}/\texttt{p\_final} sequentially.
   \item \textbf{Barnes--Hut Walk ($-$22\% faster):} Walk cost depends on $Y_0$'s \emph{spatial geometry}, not just $n\log n$. Tight co-authorship clusters in \texttt{coPapersDBLP} satisfy $r_{\mathrm{cell}}/d<\theta$ higher in the tree than \texttt{com-Amazon}'s sprawling layout.
   \item \textbf{Quadtree Build (+25\%) \& CoM (+89\%):} Tighter clusters deepen adaptive branches and increase \texttt{Cell} allocations, while the 540k-node working set spills past our 16\,MiB L3 cache, increasing pointer-chasing misses in CoM.
