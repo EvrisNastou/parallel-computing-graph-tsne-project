@@ -66,7 +66,7 @@
 \noindent\rule{\textwidth}{0.5pt}
 \vspace{1.5pt}
 \begin{small}
-\noindent\textbf{Abstract---}We design, implement, and benchmark the core gradient step of Barnes--Hut t-SNE for large sparse graphs across four C implementations: a sequential baseline and three shared-memory parallel backends (\textbf{OpenMP}, \textbf{OpenCilk}, and \textbf{Pthreads}). All four versions share an adaptive pointer-based quadtree and an iterative stack-based Barnes--Hut traversal, agreeing numerically against reference solutions across \texttt{k49\_norm\_10NN}, \texttt{com-Amazon}, and \texttt{coPapersDBLP} ($u=10$, $\theta=0.5$). On an 8-core/16-thread Intel Core i7-10700, our parallel implementations achieve \textbf{7.85$\times$--9.75$\times$} end-to-end speedup (up to \textbf{10.1$\times$} on the Barnes--Hut walk), while Barnes--Hut accelerates repulsion by \textbf{15.3$\times$--18.4$\times$} over direct $O(n^2)$ evaluation on \texttt{k49\_norm\_10NN} (crossover at $n \approx 584\text{--}968$). We present an asymptotic work--span analysis, a predict-then-measure study for \texttt{coPapersDBLP}, a diagnosis of a 16-task Pthreads quadtree bottleneck (resolved for up to \textbf{1.98$\times$} faster tree construction), a 2D $(p, m)$ parameter sweep justifying $m \in \{8,16\}$, and full reproducibility instructions.
+\noindent\textbf{Abstract---}We design, implement, and benchmark the core gradient step of Barnes--Hut t-SNE for large sparse graphs across four C implementations: a sequential baseline and three shared-memory parallel backends (\textbf{OpenMP}, \textbf{OpenCilk}, and \textbf{Pthreads}). All four versions share an adaptive pointer-based quadtree and an iterative stack-based Barnes--Hut traversal, agreeing numerically against reference solutions across \texttt{k49\_norm\_10NN}, \texttt{com-Amazon}, and \texttt{coPapersDBLP} ($u=10$, $\theta=0.5$). On an 8-core/16-thread CPU, our parallel implementations achieve \textbf{7.85$\times$--9.75$\times$} end-to-end speedup (up to \textbf{10.1$\times$} on the Barnes--Hut walk), while Barnes--Hut accelerates repulsion by \textbf{15.3$\times$--18.4$\times$} over direct $O(n^2)$ evaluation on \texttt{k49\_norm\_10NN} (crossover at $n \approx 584\text{--}968$). We present an asymptotic work--span analysis, a predict-then-measure study for \texttt{coPapersDBLP}, a diagnosis of a 16-task Pthreads quadtree bottleneck (resolved for up to \textbf{1.98$\times$} faster tree construction), a 2D $(p, m)$ parameter sweep justifying $m \in \{8,16\}$, and full reproducibility instructions.
 \end{small}
 \vspace{1.5pt}
 \noindent\rule{\textwidth}{0.5pt}
@@ -96,7 +96,7 @@ All datasets exhibit severe degree skew (e.g., \texttt{coPapersDBLP}: degree min
 \end{itemize}
 
 \subsection{Test Machine \& Compiler Configuration}
-All benchmarks ran on an \textbf{Intel Core i7-10700 @ 2.90\,GHz} (8 physical cores, 16 hardware SMT threads, 4.8\,GHz single-core max turbo; 256\,KiB L1d, 2\,MiB L2, 16\,MiB shared L3), \textbf{62\,GiB RAM}, Linux x86\_64. Compilers: \textbf{GCC 16.2.1} (\texttt{-O3 -Wall} with \texttt{-fopenmp} / \texttt{-pthread}) for Sequential, OpenMP, and Pthreads; \textbf{OpenCilk 3.0.0 / Clang 19.1.7} (\texttt{-O3 -Wall -fopencilk}) for OpenCilk; linked with \texttt{libmatio} and \texttt{-lm}. Each scaling point reports the median of 3 runs (file I/O excluded).
+All benchmarks ran on a Linux x86\_64 machine with \textbf{8 physical cores and 16 threads} (\textbf{62\,GiB RAM}). Compilers: \textbf{GCC 16.2.1} (\texttt{-O3 -Wall} with \texttt{-fopenmp} / \texttt{-pthread}) for Sequential, OpenMP, and Pthreads; \textbf{OpenCilk 3.0.0 / Clang 19.1.7} (\texttt{-O3 -Wall -fopencilk}) for OpenCilk; linked with \texttt{libmatio} and \texttt{-lm}. Each scaling point reports the median of 3 runs (file I/O excluded).
 
 \section{Complexity Analysis: Theory vs. Measurements}
 
@@ -262,7 +262,7 @@ We swept the $7\times 7$ grid $p\in\{2,4,8,12,16,24,32\} \times m\in\{1,4,8,16,3
 
 \begin{table}[t]
 \centering
-\caption{Grid-search optimal $(p^*, m^*)$ minimizing total time on Intel Core i7-10700 (8C/16T) and sensitivity to leaf capacity $m$ at $p=16$.}
+\caption{Grid-search optimal $(p^*, m^*)$ minimizing total time (8 cores / 16 threads) and sensitivity to leaf capacity $m$ at $p=16$.}
 \label{tab:grid}
 \resizebox{\columnwidth}{!}{%
 \scriptsize
